@@ -97,3 +97,59 @@ def recommend(repo, text: str, amount: Decimal, on: date, *, channel: str = "", 
     opts = [o for c in repo.find(Card, status=ACTIVE) if (o := evaluate(repo, c, cat, amount, on, channel))]
     opts.sort(key=lambda o: -o.value)
     return cat, opts[:top]
+
+
+# --------------------------------------------------------------------------- earn on what the bank charged
+def month_earn(repo, card: Card, items: list[tuple[str, Decimal]]) -> tuple[Decimal, dict[str, Decimal]]:
+    """Units (miles, points, or S$ of cashback) earned in ONE statement month.
+
+    `items` are (card category, amount charged) pairs. Banks award on what they charged you, so
+    this uses the PAID amount: a S$80 dinner split three ways earns on S$80, not on your S$26.68 share.
+
+    Rules, per category: a minimum monthly spend must be met by the month's total card spend, or every
+    purchase falls back to the fallback rate; a cap limits how many S$ earn the bonus rate; anything
+    above the cap earns the fallback rate. A category with no rule uses the card's 'general' rule.
+    """
+    rules = {r.category: r for r in repo.find(CardRule, card_id=card.id)}
+    if not rules:
+        return ZERO, {}
+    total = sum((a for _, a in items), ZERO)
+    by_class: dict[str, Decimal] = {}
+    for cls, amt in items:
+        by_class[cls] = by_class.get(cls, ZERO) + amt
+    units, parts = ZERO, {}
+    for cls, spend in by_class.items():
+        rule = rules.get(cls) or rules.get("general")
+        if rule is None:
+            parts[cls] = ZERO
+            continue
+        unlocked = rule.min_spend is None or total >= rule.min_spend
+        bonus = min(spend, rule.cap) if (unlocked and rule.cap is not None) else (spend if unlocked else ZERO)
+        u = bonus * rule.rate + (spend - bonus) * rule.fallback_rate
+        parts[cls] = u.quantize(Decimal("0.01"))
+        units += u
+    return units.quantize(Decimal("0.01")), parts
+
+
+def unit_value(card: Card, units: Decimal) -> Decimal:
+    """Units to S$: cashback is already S$; miles and points use the value you set per unit."""
+    v = units if card.reward_type == RewardType.CASHBACK else units * card.value_per_unit
+    return v.quantize(Decimal("0.01"))
+
+
+def card_items(repo, start: date, end: date, *, only_card: Optional[Card] = None) -> dict[tuple[int, int], list[tuple[str, Decimal]]]:
+    """Charged amounts by statement month. With `only_card`, just that card; otherwise all credit-card spend."""
+    from ..domain.enums import AccountType
+    from ..domain.models import Account
+    cats = {c.id: c.name for c in repo.all(Category)}
+    card_accts = {a.id for a in repo.all(Account) if a.type == AccountType.CREDIT_CARD}
+    if only_card is not None:
+        card_accts = {only_card.account_id}
+    out: dict[tuple[int, int], list[tuple[str, Decimal]]] = {}
+    for ex in active_expenses(repo):
+        if not (start <= ex.spend_date <= end):
+            continue
+        amt = sum((p.amount for p in ex.payments if p.account_id in card_accts), ZERO)
+        if amt:
+            out.setdefault((ex.spend_date.year, ex.spend_date.month), []).append((_expense_class(repo, ex, cats), amt))
+    return out

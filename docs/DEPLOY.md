@@ -24,6 +24,10 @@
 
 Data lives in the Sheet, so redeploys lose nothing. The scheduler runs inside the app at 9:00 Asia/Singapore.
 
+## 3b. Google Sheets quota (read this once)
+Google allows roughly 60 read and 60 write requests per minute per user per project; a batch counts as one request. The bot batches everything (see README), so normal use stays far below it. If you ever see `429` / `RESOURCE_EXHAUSTED` in the logs the bot retries with backoff and keeps unsaved rows queued, so nothing is lost. Do not run several instances against one Sheet, and avoid redeploying repeatedly within a minute.
+If an earlier version crashed during first start and left an empty tab behind, just redeploy: a tab with no header row now repairs itself.
+
 ## 4. Local development
 ```bash
 python -m venv .venv && . .venv/bin/activate

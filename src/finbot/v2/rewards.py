@@ -38,32 +38,11 @@ def _event(repo, program_id: str, on: date, kind: str, amount: Decimal, source="
 
 
 def estimate_month(repo, card: Card, year: int, month: int) -> Decimal:
-    """Estimate earn for a month by replaying each card expense through your earn rules in date order."""
+    """Estimated earn for one month, on what the card charged (not on your share of a split)."""
+    from .bestcard import card_items, month_earn
     s, e = month_bounds(year, month)
-    cats = {c.id: c.name for c in repo.all(Category)}
-    total = ZERO
-    spent_by_class: dict[str, Decimal] = {}
-    for ex in sorted([x for x in active_expenses(repo) if s <= x.spend_date <= e], key=lambda x: (x.spend_date, x.id)):
-        amt = sum((p.amount for p in ex.payments if p.account_id == card.account_id), ZERO)
-        if not amt:
-            continue
-        cls = _expense_class(repo, ex, cats)
-        opt = evaluate(repo, card, cls, amt, ex.spend_date)
-        if opt:
-            used = spent_by_class.get(cls, ZERO)
-            rule = opt.rule
-            if rule and rule.cap is not None and rate_is_bonus(opt, rule) and used + amt > rule.cap:
-                bonus_part = max(rule.cap - used, ZERO)
-                units = bonus_part * rule.rate + (amt - bonus_part) * rule.fallback_rate
-            else:
-                units = amt * opt.rate
-            total += units
-        spent_by_class[cls] = spent_by_class.get(cls, ZERO) + amt
-    return total.quantize(Decimal("0.01"))
-
-
-def rate_is_bonus(opt, rule: CardRule) -> bool:
-    return opt.rate == rule.rate
+    items = card_items(repo, s, e, only_card=card).get((year, month), [])
+    return month_earn(repo, card, items)[0]
 
 
 def record_estimate(repo, now: datetime, card: Card, year: int, month: int) -> Decimal:

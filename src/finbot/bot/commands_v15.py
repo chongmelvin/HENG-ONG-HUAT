@@ -329,6 +329,8 @@ class CommandsV15:
     def cmd_cards(self, args: str) -> list[Reply]:
         toks = args.split()
         s, b = self.settings(), self.badge()
+        if toks and toks[0] in ("spend", "compare"):
+            return self.cards_analysis(toks)
         if toks and toks[0] == "statement" and len(toks) >= 3:
             card = next((c for c in self.repo.all(cards_core.Card) if norm(toks[1]) in norm(c.bank + " " + c.name)), None)
             if not card:
@@ -341,6 +343,48 @@ class CommandsV15:
         if not rows:
             return [Reply("No cards yet. Add them in /setup cards.")]
         return [Reply("\n".join(f"{r.card.bank} {r.card.name}: cycle {r.cycle_start:%-d %b} to {r.cycle_end:%-d %b}, spent {fmt(r.spent)}, due {r.next_due:%-d %b}, utilisation {b.pre(ind.budget_light(r.utilisation_pct))}{r.utilisation_pct:.0f}%" for r in rows))]
+
+    def cards_analysis(self, toks: list[str]) -> list[Reply]:
+        """/cards spend [card] [YYYY|YYYY-MM] and /cards compare [YYYY]. All on what the card CHARGED."""
+        from ..v2 import bestcard, cardanalysis
+        t = self.today()
+        arg = next((x for x in toks[1:] if re.match(r"^\d{4}(-\d{2})?$", x)), "")
+        if len(arg) == 7:
+            y, m = int(arg[:4]), int(arg[5:])
+            start, end = budgets.month_bounds(y, m)
+        else:
+            y = int(arg) if arg else t.year
+            start, end = date(y, 1, 1), date(y, 12, 31)
+        name = " ".join(x for x in toks[1:] if x != arg)
+        if toks[0] == "spend":
+            cards = [c for c in self.repo.all(cards_core.Card) if not name or norm(name) in norm(c.bank + " " + c.name)]
+            if not cards:
+                return [Reply("I couldn't find that card.")]
+            out = []
+            for c in cards:
+                total, by_cat, by_month = cardanalysis.charged(self.repo, c, start, end)
+                items = bestcard.card_items(self.repo, start, end, only_card=c)
+                units = sum((bestcard.month_earn(self.repo, c, i)[0] for i in items.values()), ZERO)
+                lines = [f"{c.bank} {c.name}, {start:%-d %b %Y} to {end:%-d %b %Y}: charged {fmt(total)} (what the card billed, not your share)."]
+                lines += [f"  {k}: {fmt(v)}" for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])]
+                lines.append(f"Estimated earn {units:,.0f} {c.reward_type.value} (about {fmt(bestcard.unit_value(c, units))}). Check against your statements.")
+                out.append("\n".join(lines))
+            return [Reply("\n\n".join(out))]
+        cmp = cardanalysis.compare(self.repo, start, end)
+        if not cmp.cards:
+            return [Reply("No cards yet. Add them in /setup cards and earn rules with /rewards rule.")]
+        lines = [f"Card comparison, {start:%-d %b %Y} to {end:%-d %b %Y}. All on what the cards charged: {fmt(cmp.pool)} in total."]
+        for r in cmp.cards:
+            lines.append(f"{r.card.bank} {r.card.name}: charged {fmt(r.charged, 0)}, earned {fmt(r.value)}; if ALL card spend went on it: {fmt(r.sim_value)}.")
+        if cmp.best:
+            lines.append(f"You actually earned about {fmt(cmp.actual_value)}. Best single card for this spending: {cmp.best.card.bank} {cmp.best.card.name}"
+                         + (f", about {fmt(cmp.uplift)} more." if cmp.uplift > 0 else ", which is what you already use."))
+        if cmp.best_by_category:
+            lines.append("Best by category (per S$100): " + "; ".join(f"{k} {v[0]} ({fmt(v[1])})" for k, v in sorted(cmp.best_by_category.items())))
+        if cmp.non_card > 0:
+            lines.append(f"{fmt(cmp.non_card, 0)} was paid by cash, PayNow or e-wallet and earned nothing on any card.")
+        lines += [f"⚠️ {c}" for c in cmp.caveats]
+        return [Reply("\n".join(lines))]
 
     # ------------------------------------------------------------------ calendar and day
     def cmd_calendar(self, args: str) -> list[Reply]:

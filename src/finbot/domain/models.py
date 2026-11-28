@@ -11,10 +11,13 @@ from .enums import (ACTIVE, AccountType, AssetGroup, Bucket, ClaimStatus, Holdin
 from .money import ZERO
 
 
-def entity(table: str):
+def entity(table: str, ephemeral: bool = False):
+    """Tie a dataclass to one Sheet tab. `ephemeral` entities live in memory only: scratch state such as
+    button callbacks and half-answered questions, which would only burn the Sheets write quota."""
     def deco(cls):
         cls = dataclass(cls)
         cls.__table__ = table
+        cls.__ephemeral__ = ephemeral
         return cls
     return deco
 
@@ -498,7 +501,7 @@ class AnnualItem:
 
 
 # ---- process ----------------------------------------------------------------
-@entity("pending")
+@entity("pending", ephemeral=True)
 class Pending:
     id: str
     kind: str

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections import OrderedDict
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
@@ -37,13 +38,18 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
     def __init__(self, repo, clock, *, guide_url: str = "", guide_pdf=None, **kw) -> None:
         Base.__init__(self, repo, clock, **kw)
         self.guide_url, self.guide_pdf = guide_url, guide_pdf
+        # Telegram can redeliver an update. Remembering recent update ids in memory costs no Sheets writes;
+        # a redelivery after a restart is the only case it can miss, and the duplicate-entry warning covers it.
+        self._seen: "OrderedDict[int, None]" = OrderedDict()
 
     # ================================================================== text
     def handle_text(self, text: str, *, update_id: Optional[int] = None) -> list[Reply]:
         if update_id is not None:                      # Telegram redelivers on timeouts: never process twice
-            if self.repo.get(Processed, str(update_id)):
+            if update_id in self._seen:
                 return []
-            self.repo.add(Processed(id=str(update_id), at=self.now()))
+            self._seen[update_id] = None
+            while len(self._seen) > 1000:
+                self._seen.popitem(last=False)
         text = text.strip()
         if not text:
             return []

@@ -73,6 +73,9 @@ class SetupFlow:
         if want == "pause":
             st.module = ""
             self.repo.update(st)
+            for old in self.repo.all(Pending):          # a leftover question would swallow your next message
+                if old.kind == "setup":
+                    self.drop(old)
             return [Reply("Setup paused. Send /setup to continue.")]
         todo = [k for k in keys if k not in st.done and k not in st.skipped]
         if not todo and not want:

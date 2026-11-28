@@ -1,7 +1,7 @@
 """Shared plumbing for the engine mixins."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from ..clock import Clock
@@ -50,6 +50,12 @@ class Base:
 
     # ---- pending actions (button callbacks and awaited text)
     def pend(self, kind: str, payload: dict, *, awaiting_text: bool = False) -> Pending:
+        """Pending questions and button callbacks are in-memory only (Pending is an ephemeral entity), so they
+        cost no Sheet writes. They expire after a day, and are lost on a restart (the buttons say so)."""
+        cutoff = self.now() - timedelta(hours=24)
+        for old in self.repo.all(Pending):
+            if old.created and old.created < cutoff:
+                self.repo.delete(Pending, old.id)
         if awaiting_text:
             for p in self.repo.all(Pending):
                 if p.payload.get("_await"):

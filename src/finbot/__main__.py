@@ -20,8 +20,8 @@ def build(cfg: Config):
     if cfg.storage == "sheets":
         from .storage.sheets import SheetsRepo
         repo = SheetsRepo.from_service_account(cfg.google_credentials, cfg.sheet_id)
-        repo.ensure_tabs()
-        repo.verify_schema()                      # refuses to run if a header was edited by hand
+        repo.ensure_tabs()                        # one batch, however many tabs are missing
+        repo.load_all()                           # ONE read loads everything and checks every header (refuses if one was edited by hand)
     else:
         repo = MemoryRepo()
     clock = Clock(cfg.timezone)

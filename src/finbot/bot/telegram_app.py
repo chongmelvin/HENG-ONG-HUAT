@@ -26,11 +26,13 @@ class TelegramBot:
     def __init__(self, cfg: Config, engine: Engine) -> None:
         self.cfg, self.engine = cfg, engine
         self._lock = asyncio.Lock()                  # one user, one conversation: serialise engine access
-        self.app: Application = Application.builder().token(cfg.bot_token).post_init(self._post_init).build()
+        self._flushing = False                       # one background Sheet flush at a time
+        self.app: Application = Application.builder().token(cfg.bot_token).post_init(self._post_init).post_shutdown(self._post_shutdown).build()
         self.app.add_handler(MessageHandler(filters.TEXT, self.on_text))                    # commands arrive as text too
         self.app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, self.on_file))
         self.app.add_handler(CallbackQueryHandler(self.on_callback))
         self.app.job_queue.run_daily(self.on_daily, time(cfg_hour(engine), 0, tzinfo=ZoneInfo(cfg.timezone)), name="daily")
+        self.app.job_queue.run_repeating(self.on_tick, interval=5, first=5, name="sheet-flush")
 
     # ------------------------------------------------------------------ security (PRD 9.4)
     def authorised(self, update: Update) -> bool:
@@ -69,7 +71,33 @@ class TelegramBot:
             except Exception:
                 log.exception("daily jobs failed")
                 return
+        await asyncio.to_thread(self.engine.repo.flush, True)     # make the 'jobs done today' marker durable before sending
         await self._send(self.cfg.group_chat_id, replies)
+
+    # ------------------------------------------------------------------ Sheet persistence (write-behind)
+    def kick_flush(self) -> None:
+        """Flush queued Sheet writes in the background. Never awaited by a handler, so a slow or rate-limited
+        Sheets call can never delay the next Telegram message."""
+        if not self._flushing:
+            self._flushing = True
+            asyncio.get_running_loop().create_task(self._flush_bg())
+
+    async def _flush_bg(self) -> None:
+        try:
+            await asyncio.to_thread(self.engine.repo.flush)
+        except Exception:
+            log.exception("background flush failed")
+        finally:
+            self._flushing = False
+
+    async def on_tick(self, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """Every 5 s: push anything left in the queue; every few minutes re-read the Sheet if idle."""
+        self.kick_flush()
+        async with self._lock:
+            await asyncio.to_thread(self.engine.repo.refresh_if_idle)
+
+    async def _post_shutdown(self, app: Application) -> None:
+        await asyncio.to_thread(self.engine.repo.flush, True)
 
     async def _run(self, update: Update, fn) -> None:
         async with self._lock:
@@ -85,6 +113,7 @@ class TelegramBot:
             except Exception:
                 log.warning("could not delete the user's message (is the bot an admin with delete rights?)")
         await self._send(chat_id, replies)
+        self.kick_flush()
 
     # ------------------------------------------------------------------ sending
     async def _send(self, chat_id: int, replies: list[Reply]) -> None:

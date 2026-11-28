@@ -33,7 +33,7 @@ COMMANDS: list[tuple[str, str, str, str, str]] = [
     ("item", "/item <name>  or  /item add", "Big-ticket items, warranties, receipts", "/item desk", "v1.5"),
     ("insurance", "/insurance [add ...]", "Policies and premiums (PIN)", "/insurance", "v1.5"),
     ("coverage", "/coverage <name>", "What a policy covers, from your notes (PIN)", "/coverage prudential", "v1.5"),
-    ("cards", "/cards [statement <card> <total>]", "Credit card cycle summary", "/cards", "v1.5"),
+    ("cards", "/cards [statement <card> <total> | spend [card] [year] | compare [year]]", "Credit card cycle summary", "/cards", "v1.5"),
     ("calendar", "/calendar [YYYY-MM]", "Month calendar of net spend", "/calendar", "v1.5"),
     ("day", "/day <number>", "One day's entries", "/day 11", "v1.5"),
     ("review", "/review", "Monthly guided review", "/review", "v1.5"),

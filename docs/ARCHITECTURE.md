@@ -28,11 +28,11 @@ Telegram  <->  bot/telegram_app.py  (auth, send, receipts, jobs)      <- thin ad
 
 ## Data
 
-Each dataclass in `domain/models.py` is one Sheet tab; the header row is the field list. `storage/codec.py` keeps scalar cells human-editable and puts lists/dicts in one JSON cell. On startup `SheetsRepo.verify_schema()` refuses to run if a header was changed by hand.
+Each dataclass in `domain/models.py` is one Sheet tab; the header row is the field list. `storage/codec.py` keeps scalar cells human-editable and puts lists/dicts in one JSON cell. `Pending` is `ephemeral` (memory only). On startup one batch call creates missing tabs and one read loads the whole Sheet and checks every header (`SchemaError` if one was edited by hand). Writes are write-behind: memory first, queued, flushed as one batch request; see the docstring in `storage/sheets.py`.
 
 ## Idempotency and safety
 
-- Telegram `update_id`s are recorded (`Processed`) so a redelivery is ignored.
+- Recent Telegram `update_id`s are remembered in memory so a redelivery is ignored (no Sheet write per message).
 - Scheduled jobs write a `job:<date>` marker so a restart at 9:00 cannot resend everything.
 - Two-part allowlist: your user ID **and** your private group; everything else is ignored silently.
 - PIN: PBKDF2 hash only, message deleted on read, 3 wrong tries lock sensitive commands for 15 minutes, unlock lasts 15 minutes. The bot refuses a PIN it cannot delete.

@@ -22,8 +22,10 @@ async def main() -> int:
         from finbot.storage.sheets import SheetsRepo, SchemaError
         repo = SheetsRepo.from_service_account(cfg.google_credentials, cfg.sheet_id)
         repo.ensure_tabs()
+        repo.flush(True)
         try:
-            repo.verify_schema()
+            repo.load_all()                       # one read: loads the Sheet and checks every header
+            repo.flush(True)                      # writes the header of any half-created tab
             print("sheet ok: all tabs and headers match")
         except SchemaError as e:
             print("SHEET:", e)
