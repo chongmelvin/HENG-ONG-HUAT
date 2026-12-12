@@ -124,9 +124,11 @@ class TelegramBot:
                 markup = InlineKeyboardMarkup([[InlineKeyboardButton(b.label, url=b.data[4:]) if b.data.startswith("url:")
                                                 else InlineKeyboardButton(b.label, callback_data=b.data[:64]) for b in row] for row in r.buttons])
             if r.text:
-                msg = await bot.send_message(chat_id, r.text, reply_markup=markup, parse_mode="HTML" if r.text.startswith("<pre>") else None)
+                msg = await bot.send_message(chat_id, r.text, reply_markup=markup, parse_mode="HTML" if (r.html or r.text.startswith("<pre>")) else None)
                 if r.auto_delete_s:
                     self.app.job_queue.run_once(lambda c, m=msg: m.delete(), r.auto_delete_s)
+            for png in r.images:
+                await bot.send_photo(chat_id, InputFile(io.BytesIO(png), filename="calendar.png"))
             for name, data in r.files:
                 await bot.send_document(chat_id, InputFile(io.BytesIO(data), filename=name))
             for fid in r.file_ids:
@@ -134,9 +136,50 @@ class TelegramBot:
 
     # ------------------------------------------------------------------ startup checks
     async def _post_init(self, app: Application) -> None:
+        import asyncio as _a
+        self._loop = _a.get_running_loop()
+        self.engine.access_probe = self._probe_sync
+        await self._set_menu()
         warnings = await self.access_check()
         if warnings:
             await self._send(self.cfg.group_chat_id, [Reply("⚠️ Setup check:\n" + "\n".join(f"- {w}" for w in warnings))])
+
+    async def _set_menu(self) -> None:
+        """Fill Telegram's native "/" picker from the same command list as /commands."""
+        from telegram import BotCommand, BotCommandScopeChat
+        from ..help.registry import menu
+        try:
+            await self.app.bot.set_my_commands([BotCommand(n, d) for n, d in menu()], scope=BotCommandScopeChat(self.cfg.group_chat_id))
+        except Exception:
+            log.warning("could not set the command menu", exc_info=True)
+
+    # ---- the setup wizard's live access check (the engine is synchronous; it runs in a worker thread)
+    def _probe_sync(self) -> list[tuple[bool, str]]:
+        import asyncio as _a
+        return _a.run_coroutine_threadsafe(self.access_items(), self._loop).result(timeout=20)
+
+    async def access_items(self) -> list[tuple[bool, str]]:
+        """What /setup access shows: one line per thing that matters, with a fix hint when it isn't right."""
+        items: list[tuple[bool, str]] = []
+        try:
+            me = await self.app.bot.get_me()
+            chat = await self.app.bot.get_chat(self.cfg.group_chat_id)
+            member = await self.app.bot.get_chat_member(self.cfg.group_chat_id, me.id)
+        except Exception as e:
+            return [(False, f"I can't reach the group ({type(e).__name__}). Check GROUP_CHAT_ID, and that I am in the group.")]
+        items.append((True, f"I can reach your allowed group ({chat.title or 'private group'}). I only answer here and only to you."))
+        is_admin = member.status in ("administrator", "creator")
+        items.append((is_admin, "I'm an admin." if is_admin else "I'm not an admin. Make me an admin (Group settings > Administrators)."))
+        if is_admin:
+            can_del = getattr(member, "can_delete_messages", True) is not False
+            items.append((can_del, "I can delete messages (needed to remove PIN messages)." if can_del else "Turn on 'Delete messages' for me. Without it I refuse to take a PIN."))
+        reads = bool(me.can_read_all_group_messages) or is_admin
+        items.append((reads, "Privacy mode is off, so I can read normal messages." if reads else "Privacy mode is on. Turn it off in BotFather (Bot Settings > Group Privacy), then remove me and add me again."))
+        sup = chat.type == "supergroup"
+        items.append((sup, "This is a supergroup, so I can make receipt links (it can still be private)." if sup else
+                      "This isn't a supergroup yet, so I can't make receipt links (I'll send files instead). A private group becomes a supergroup when you set Chat history to visible; its ID then changes to start with -100, so update GROUP_CHAT_ID."))
+        items.append((True, "Your Google Sheet is connected."))
+        return items
 
     async def access_check(self) -> list[str]:
         out: list[str] = []

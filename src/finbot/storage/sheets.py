@@ -15,7 +15,8 @@ request counts as ONE request however many cells it touches. So this class:
     edits show up without ever overwriting unsaved bot changes.
 
 Cells are written as RAW text, so Sheets never reinterprets a date, a number or a leading '=' or '+'.
-`verify_schema` refuses to run if a header was renamed by hand. Last write wins; one bot, one user.
+A header that is only MISSING trailing columns (a release added fields) is extended automatically; a renamed or reordered
+header still raises `SchemaError`. Last write wins; one bot, one user.
 """
 from __future__ import annotations
 
@@ -60,6 +61,7 @@ class SheetsRepo:
         self._mem: dict[str, dict[str, object]] = {}   # ephemeral entities
         self._sheet_id: dict[str, int] = {}
         self._grid: dict[str, int] = {}
+        self._gridcols: dict[str, int] = {}
         self._loaded = False
         self._last_flush = float("-inf")
         self._last_load = float("-inf")
@@ -94,6 +96,7 @@ class SheetsRepo:
             p = sh["properties"]
             self._sheet_id[p["title"]] = p["sheetId"]
             self._grid[p["title"]] = p.get("gridProperties", {}).get("rowCount", GRID_ROWS)
+            self._gridcols[p["title"]] = p.get("gridProperties", {}).get("columnCount", 26)
 
     def ensure_tabs(self) -> None:
         """Create any missing tab and its header: one metadata read, then at most two write requests in total."""
@@ -107,6 +110,7 @@ class SheetsRepo:
             props = rep["addSheet"]["properties"]
             self._sheet_id[c.__table__] = props["sheetId"]
             self._grid[c.__table__] = props.get("gridProperties", {}).get("rowCount", GRID_ROWS)
+            self._gridcols[c.__table__] = props.get("gridProperties", {}).get("columnCount", max(len(columns(c)), 6))
         data = [{"range": f"'{c.__table__}'!A1", "values": [columns(c)]} for c in missing]
         self._with_retry(self._ss.values_batch_update, {"valueInputOption": "RAW", "data": data})
 
@@ -114,7 +118,7 @@ class SheetsRepo:
         """Read every tab in one request, check every header, fill the cache. Raises SchemaError if a header was edited."""
         tables = _persisted()
         resp = self._with_retry(self._ss.values_batch_get, [f"'{c.__table__}'" for c in tables])
-        cache, rowno, nrows, heal = {}, {}, {}, []
+        cache, rowno, nrows, heal, migrate = {}, {}, {}, [], []
         for c, block in zip(tables, resp["valueRanges"]):
             values = block.get("values", [])
             expected = columns(c)
@@ -123,8 +127,16 @@ class SheetsRepo:
                 heal.append(c)
                 values = [expected]
             elif header[: len(expected)] != expected:
-                raise SchemaError(f"Tab '{c.__table__}' header is {header[:len(expected)]}, expected {expected}. "
-                                  "Fix the header row before the bot writes anything.")
+                h = list(header)
+                while h and h[-1] == "":
+                    h.pop()
+                if len(h) < len(expected) and expected[: len(h)] == h:      # a release appended fields: extend the header
+                    migrate.append(c)
+                    values = [expected] + values[1:]
+                    log.warning("Tab '%s' is missing %d new column(s); adding them", c.__table__, len(expected) - len(h))
+                else:
+                    raise SchemaError(f"Tab '{c.__table__}' header is {header[:len(expected)]}, expected {expected}. "
+                                      "Fix the header row before the bot writes anything.")
             objs, rn = {}, {}
             for i, row in enumerate(values[1:], start=2):
                 if not any(row):                       # blank rows are deleted records; skip them, never reuse them
@@ -134,7 +146,7 @@ class SheetsRepo:
             cache[c.__table__], rowno[c.__table__], nrows[c.__table__] = objs, rn, max(len(values), 1)
         with self._lock:
             self._cache, self._rowno, self._nrows, self._loaded = cache, rowno, nrows, True
-            for c in heal:
+            for c in heal + migrate:
                 self._queue[(c.__table__, 1)] = columns(c)
             self._last_load = self._mono()
 
@@ -249,18 +261,28 @@ class SheetsRepo:
         """Returns how many leading items were written."""
         sent = 0
         try:
-            need: dict[str, int] = {}
-            for (t, row), _ in batch:
-                need[t] = max(need.get(t, 0), row)
-            grow = [t for t, r in need.items() if r > self._grid.get(t, 0)]
-            if grow:
-                if any(t not in self._sheet_id for t in grow):
-                    self._absorb_meta(self._with_retry(self._ss.fetch_sheet_metadata))
-                reqs = [{"updateSheetProperties": {"properties": {"sheetId": self._sheet_id[t], "gridProperties": {"rowCount": need[t] + GRID_ROWS}},
-                                                   "fields": "gridProperties.rowCount"}} for t in grow]
+            need_rows: dict[str, int] = {}
+            need_cols: dict[str, int] = {}
+            for (t, row), cells in batch:
+                need_rows[t] = max(need_rows.get(t, 0), row)
+                need_cols[t] = max(need_cols.get(t, 0), len(cells))
+            if any(t not in self._sheet_id for t in need_rows):
+                self._absorb_meta(self._with_retry(self._ss.fetch_sheet_metadata))
+            reqs = []
+            for t in need_rows:
+                props, flds = {}, []
+                if need_rows[t] > self._grid.get(t, 0):
+                    props["rowCount"] = need_rows[t] + GRID_ROWS
+                    flds.append("gridProperties.rowCount")
+                if need_cols[t] > self._gridcols.get(t, 0):
+                    props["columnCount"] = need_cols[t] + 4
+                    flds.append("gridProperties.columnCount")
+                if props:
+                    reqs.append({"updateSheetProperties": {"properties": {"sheetId": self._sheet_id[t], "gridProperties": props}, "fields": ",".join(flds)}})
+                    self._grid[t] = props.get("rowCount", self._grid.get(t, 0))
+                    self._gridcols[t] = props.get("columnCount", self._gridcols.get(t, 0))
+            if reqs:
                 self._with_retry(self._ss.batch_update, {"requests": reqs})
-                for t in grow:
-                    self._grid[t] = need[t] + GRID_ROWS
             for i in range(0, len(batch), CHUNK):
                 chunk = batch[i:i + CHUNK]
                 data = [{"range": f"'{t}'!A{row}", "values": [cells]} for (t, row), cells in chunk]

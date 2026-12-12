@@ -9,7 +9,8 @@ Telegram  <->  bot/telegram_app.py  (auth, send, receipts, jobs)      <- thin ad
         |
      core/  (ledger, splits, budgets, people, bills, networth, claims, vouchers, items, insurance, cards, savings)
      v2/    (fx, trips, investments, rewards, bestcard, subscriptions, loans, annual, llm)
-     parsing/ (dates, expense text parser)
+     parsing/ (fields: comma input + dd mmm yy dates; expense text parser)
+     templates.py  (every copy-paste form: setup prompts, /templates, the guide and the tests share it)
      reports/ (dataset -> messages + monthly_pdf + yearly_pdf)       <- Telegram message, PDF and calendar read ONE dataset
         |
      storage/  base.Repo  <-  MemoryRepo (tests)  |  SheetsRepo (production)
@@ -23,8 +24,9 @@ Telegram  <->  bot/telegram_app.py  (auth, send, receipts, jobs)      <- thin ad
 4. **Spent with** (`core/people.py`) = your *share* of each entry a person is on, counted in full per person. Repayments never change it.
 5. **Reconciliation** (`core/networth.py`) compares typed balances with balances derived from flows, per fixed account, zero tolerance. Only the gap left after review is written off, as an Adjustment.
 6. **Reports are configuration-driven.** No category, card, policy, account or person is hard-coded. Sections appear only when there is data; renamed or archived items keep history by stable ID.
-7. **Personality is cosmetic** (`messaging/templates.py`). Numbers, buttons and the order of facts never change. Security, errors that touch money and sensitive content stay plain.
-8. **The LLM is read-only.** `v2/llm.py` exposes query tools only. There is no tool that writes.
+7. **Inputs are comma-separated templates** (`templates.py`); each example must parse with its own spec, so documentation can't drift from the parser. Questions that want a name also accept typed text (`bot/expense_flow.py`).
+8. **Personality is cosmetic** (`messaging/templates.py`). Numbers, buttons and the order of facts never change. Security, errors that touch money and sensitive content stay plain.
+9. **The LLM is read-only.** `v2/llm.py` exposes query tools only. There is no tool that writes.
 
 ## Data
 

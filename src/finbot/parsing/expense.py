@@ -122,7 +122,7 @@ def parse_expense(repo, settings: Settings, text: str, today: date, *, trip_curr
             break
     if p.spend_date and p.spend_date > today:
         p.date_suggestion = future_fix(p.spend_date, today)
-        p.date_error = f"{p.spend_date:%-d %b} is in the future."
+        p.date_error = f"{p.spend_date:%d %b %y} is in the future."
     p.spend_date = p.spend_date or today
 
     # ---- tags / flags ----------------------------------------------------
@@ -219,6 +219,23 @@ def parse_expense(repo, settings: Settings, text: str, today: date, *, trip_curr
     if mode_idx is not None:
         take_people(mode_idx + 1)
 
+    # ---- `at harbourfront`: an explicit place, new or known
+    for i, t in enumerate(low):
+        if used[i] or t != "at" or i + 1 >= len(low):
+            continue
+        j, got = i + 1, []
+        while j < len(toks) and not used[j] and len(got) < 4:
+            w = low[j]
+            if w in ("with", "split", "treat") or toks[j].startswith(("#", "@")) or _num(toks[j]) is not None or find_account(repo, toks[j]) or find_person(repo, toks[j]):
+                break
+            got.append(toks[j])
+            j += 1
+        if got:
+            p.location = " ".join(got).title()
+            for k in range(i, j):
+                used[k] = True
+        break
+
     # ---- accounts, custom splits, split payments ---------------------------------
     i = 0
     n_after = total_i + 1 if total_i >= 0 else 0
@@ -281,7 +298,7 @@ def parse_expense(repo, settings: Settings, text: str, today: date, *, trip_curr
             if i + L > len(toks):
                 continue
             cand = norm(" ".join(toks[i:i + L]))
-            if cand in joined and not any(used[i:i + L]):
+            if not p.location and cand in joined and not any(used[i:i + L]):
                 p.location = joined[cand]
                 for k in range(i, i + L):
                     used[k] = True

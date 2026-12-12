@@ -25,7 +25,7 @@ def test_bill_reminder_three_days_before_and_only_once_per_day(eng):
     bills.create_bill(w.repo, w.clock.now(), name="DBS Card bill", due_day=22, amount=Dc("842.10"), variable=True)
     w.clock.set(datetime(2026, 10, 19, 9, 0))
     first = e.run_jobs()
-    assert "🟡" in t(first) and "DBS Card bill is due Thu 22 Oct (in 3 days)" in t(first) and "Reminder ah:" in t(first)
+    assert "🟡" in t(first) and "DBS Card bill is due Thu 22 Oct 26 (in 3 days)" in t(first) and "Reminder ah:" in t(first)
     assert [b.label for b in first[0].buttons[0]] == ["Paid", "Snooze", "Skip"]
     assert e.run_jobs() == []                                     # restart at 9:00 must not resend
 
@@ -34,7 +34,7 @@ def test_bill_due_today_is_red_and_overdue_stays_red(eng):
     e, w = eng
     bills.create_bill(w.repo, w.clock.now(), name="Phone", due_day=18, amount=Dc("38"))
     out = t(e.run_jobs())
-    assert "🔴" in out and "due Sun 18 Oct (today)" in out
+    assert "🔴" in out and "due Sun 18 Oct 26 (today)" in out
     w.clock.set(datetime(2026, 10, 20, 9, 0))
     assert "overdue" in t(e.run_jobs())
 
@@ -43,7 +43,7 @@ def test_voucher_alerts_at_60_30_7(eng):
     e, w = eng
     vouchers.add_voucher(w.repo, w.clock.now(), "CDC", Dc("92"), date(2026, 12, 17))       # 60 days from 18 Oct
     out = t(e.run_jobs())
-    assert "CDC voucher S$92.00 expiring in 60 days" in out and "🟡" in out
+    assert "CDC voucher S$92.00 expiring in 60 days" in out and "expires 17 Dec 26" in out and "🟡" in out
 
 
 def test_chase_after_seven_days_then_weekly(eng):

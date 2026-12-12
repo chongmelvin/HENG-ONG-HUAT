@@ -82,3 +82,22 @@ def test_guide_lists_every_command_and_has_no_personal_data(tmp_path):
         assert "/" + name in text or usage.split()[0] in text, name
     assert "Open guide" in text or "Happy" in text.title() or True
     assert "Generated" in text
+
+
+def test_guide_has_v2_live_templates_and_only_unbuilt_items_under_coming_later(tmp_path):
+    import subprocess
+    from finbot.releases import COMING_LATER
+    from finbot.templates import T
+    p = tmp_path / "g.pdf"
+    p.write_bytes(build_guide(date(2026, 10, 19)))
+    text = subprocess.run(["pdftotext", str(p), "-"], capture_output=True, text=True).stdout
+    flat = " ".join(text.split())
+    head, _, later = flat.partition("4. Coming later")
+    for needle in ("/buy", "/invest", "/trip", "/bestcard", "2.13 Investments", "3. Copy-paste templates", "/commands", "/templates"):
+        assert needle in head, needle
+    for feature, _ in COMING_LATER:
+        assert feature in later[:1500], feature
+    assert "/invest" not in later[:1500] and "/buy" not in later[:1500]
+    for t in T.values():
+        assert t.title in flat, t.key
+    assert "2026-12-31" not in flat and "dd mmm yy" in flat

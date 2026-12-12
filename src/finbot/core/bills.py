@@ -71,6 +71,10 @@ def create_bill(repo, now, **kw) -> Bill:
     return b
 
 
+def is_cpf_only(b: Bill) -> bool:
+    return b.amount == 0 and b.memo_cpf > 0
+
+
 def snooze(repo, bill_id: str, today: date, days: int = 1) -> Bill:
     b = repo.get(Bill, bill_id)
     b.snooze_until = today + timedelta(days=days)
@@ -88,10 +92,14 @@ def skip(repo, bill_id: str, today: date) -> Bill:
 def mark_paid(repo, settings, now: datetime, bill_id: str, amount: Decimal) -> ExpenseResult | None:
     """Paid: bills become an expense; card payments become a transfer (PRD 4.5)."""
     b = repo.get(Bill, bill_id)
-    if amount <= 0:
-        raise LedgerError("I need a number, for example 40.00.")
     if b.paid_on == now.date():
         raise LedgerError("Already logged.")
+    if is_cpf_only(b):                                   # deducted from CPF: note it, record no spending
+        b.last_paid, b.paid_on = next_due(b, now.date()), now.date()
+        repo.update(b)
+        return None
+    if amount <= 0:
+        raise LedgerError("I need a number, for example 40.00.")
     res = None
     if b.is_transfer:
         create_transfer(repo, now, from_account=b.account_id, to_account=b.ref_id, amount=amount, on=now.date(),

@@ -27,6 +27,7 @@ def entity(table: str, ephemeral: bool = False):
 class Payment:
     account_id: str
     amount: Decimal
+    voucher_id: str = ""                 # set when this payment names one specific voucher batch
 
 
 @dataclass
@@ -71,6 +72,8 @@ class Account:
     asset_group: AssetGroup = AssetGroup.FIXED
     aliases: list[str] = field(default_factory=list)
     status: str = ACTIVE
+    topup_from: str = ""                 # funding account id: spending below zero tops this account up from there
+    topup_amount: Decimal = ZERO         # top up in steps of this size (0 = the exact shortfall)
 
     @property
     def is_liability(self) -> bool:
@@ -168,6 +171,7 @@ class Transfer:
     date: date
     note: str = ""
     status: str = ACTIVE
+    expense_id: str = ""                 # set for an automatic top-up made for one expense (removed with it)
 
 
 @entity("adjustments")
@@ -261,6 +265,8 @@ class Bill:
     snooze_until: Optional[date] = None
     created: Optional[date] = None
     status: str = ACTIVE
+    memo_cpf: Decimal = ZERO             # part of each payment deducted from CPF: a reminder only, never spending
+    cpf_source: str = ""
 
 
 @entity("cards")
@@ -298,6 +304,8 @@ class Insurance:
     beneficiary: str = ""
     policy_last4: str = ""
     status: str = ACTIVE
+    cpf_source: str = ""                 # medisave | cpf_oa | cpf_sa: where the CPF part of each premium comes from
+    cpf_part: Decimal = ZERO             # CPF part of EACH premium; the rest is paid from pay_account_id
 
 
 # ---- perks ------------------------------------------------------------------
@@ -314,6 +322,7 @@ class Voucher:
     eligible_use: str = ""
     status: str = "active"               # active | used | expired
     last_verified: Optional[date] = None
+    links: list[str] = field(default_factory=list)
 
 
 @entity("voucher_usage")
@@ -392,6 +401,33 @@ class Holding:
     @property
     def value(self) -> Decimal:
         return (self.units * self.price).quantize(Decimal("0.01"))
+
+
+@entity("trades")
+class Trade:
+    id: str
+    holding_id: str
+    date: date
+    kind: str                            # buy | sell
+    units: Decimal
+    price: Decimal                       # SGD per unit
+    amount: Decimal                      # SGD in total, fees included
+    account_id: str = ""                 # cash side: the account the money left (buy) or arrived in (sell)
+    fees: Decimal = ZERO
+    estimated: bool = False              # units or price were estimated from the latest price
+    note: str = ""
+
+
+@entity("invest_plans")
+class InvestmentPlan:
+    id: str
+    holding_id: str
+    amount: Decimal
+    day: int
+    paid_from: str = ""                  # account id
+    status: str = ACTIVE
+    skipped_month: str = ""              # "YYYY-MM": skipped for that month
+    snooze_until: Optional[date] = None
 
 
 @entity("prices")
@@ -548,7 +584,7 @@ class Processed:
 ALL_ENTITIES = [
     Category, BudgetLimit, Account, Person, Settings, Expense, Income, Transfer, Adjustment, Refund,
     Receivable, Settlement, Claim, Bill, Card, Insurance, Voucher, VoucherUsage, Item, Snapshot,
-    SavingsBucket, Allocation, Holding, PricePoint, Trip, RewardProgram, RewardBalance, RewardEvent,
+    SavingsBucket, Allocation, Holding, Trade, InvestmentPlan, PricePoint, Trip, RewardProgram, RewardBalance, RewardEvent,
     CardRule, MerchantMap, Subscription, Loan, AnnualItem, Pending, SetupState, ReviewSession,
     AuditEntry, Processed,
 ]

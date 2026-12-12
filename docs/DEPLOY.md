@@ -3,7 +3,7 @@
 ## 1. Telegram
 1. In Telegram, talk to **@BotFather** → `/newbot`. Copy the token (`BOT_TOKEN`).
 2. BotFather → `/mybots` → your bot → *Bot Settings → Group Privacy → Turn off*.
-3. Create a **private group** with only you and the bot. In *Group settings* turn on *Chat history: visible* (or make it a supergroup in any other way) so it becomes a **supergroup**; receipt links need that.
+3. Create a **private group** with only you and the bot, then make it a **supergroup** (in *Group settings* set *Chat history for new members* to *Visible*). A supergroup is just Telegram's group type; it can stay private and invite-only. The bot needs it only to make receipt links (`t.me/c/...`, which only members can open). **Converting changes the group's ID** to one starting with `-100`, so get `GROUP_CHAT_ID` after converting.
 4. Make the bot an **admin** with **Delete messages** permission (needed to remove PIN messages).
 5. Get your user ID from **@userinfobot** (`OWNER_USER_ID`) and the group ID (forward a group message to @userinfobot, or use `getUpdates`; it starts with `-100`) (`GROUP_CHAT_ID`).
 6. Optional: in the group, turn on *Restrict saving content* and turn off invite links.
@@ -20,7 +20,7 @@
 2. Set the variables from `.env.example`. Generate three long random strings for `WEBHOOK_SECRET`, `WEBHOOK_PATH`, `GUIDE_TOKEN` (`python -c "import secrets;print(secrets.token_urlsafe(24))"`).
 3. Set `PUBLIC_URL` to the domain Railway gives you (Settings → Networking → Generate domain).
 4. Deploy. On start the bot registers its webhook, checks the group (admin, privacy mode, supergroup) and posts any problems in the group.
-5. Open the group and send `/start`. The setup wizard takes about 3 minutes.
+5. Open the group and send `/start`. The setup wizard takes about 3 minutes; its Access check step runs the same group check live and shows ✅ or ⚠️ with a fix for each item. Send `/templates` for copy-paste forms and `/commands` for every command.
 
 Data lives in the Sheet, so redeploys lose nothing. The scheduler runs inside the app at 9:00 Asia/Singapore.
 

@@ -16,6 +16,8 @@ from ..core.pin import SENSITIVE
 from ..domain.enums import ACTIVE, AccountType, Bucket, Persona, Relationship
 from ..domain.models import Account, Bill, Category, Expense, Person, Receivable
 from ..domain.money import D, ZERO, fmt
+from ..parsing.fields import ParseError, fdate, fdate_dow, parse_month_year
+from ..templates import T
 from .types import Button, Reply
 
 MONEY = re.compile(r"^-?\d[\d,]*(\.\d+)?$")
@@ -41,48 +43,89 @@ class CommandsV1:
         d["guided"] = True
         return self.advance(d)
 
+    def cmd_topup(self, args: str) -> list[Reply]:
+        """/topup Account, Top up from, Top-up amount: spending that would take Account below zero first moves money in from the funding account."""
+        a = args.strip()
+        accts = [x for x in self.repo.all(Account) if x.status == ACTIVE]
+        if not a:
+            linked = [x for x in accts if x.topup_from]
+            if not linked:
+                return [Reply("No top-up links yet.\nExpected: " + T["topup"].expected + "\nExample: /topup " + T["topup"].example)]
+            return [Reply("\n".join(f"{x.name} tops up from {self.acct_name(x.topup_from)}" + (f" in steps of {fmt(x.topup_amount)}" if x.topup_amount else " by the exact shortfall") for x in linked))]
+        if a.lower().startswith("off"):
+            acct = find_account(self.repo, a[3:].strip())
+            if not acct or not acct.topup_from:
+                return [Reply("That account has no top-up link.")]
+            acct.topup_from, acct.topup_amount = "", ZERO
+            self.repo.update(acct)
+            return [Reply(f"✅ {acct.name} no longer tops up automatically.")]
+        f = T["topup"].parse(a, self.today())
+        acct, src = find_account(self.repo, f["account"]), find_account(self.repo, f["source"])
+        if not acct or not src:
+            return [Reply(f"I don't know the account {f['account'] if not acct else f['source']}.")]
+        if acct.id == src.id or acct.is_liability or acct.type == AccountType.VOUCHER:
+            return [Reply("Pick a cash, bank or e-wallet account to top up, and a different account to fund it.")]
+        acct.topup_from, acct.topup_amount = src.id, f["amount"] or ZERO
+        self.repo.update(acct)
+        how = f"in steps of {fmt(acct.topup_amount)}" if acct.topup_amount else "by the exact shortfall"
+        return [Reply(f"✅ {acct.name} now tops up from {src.name} {how} whenever spending would take it below zero. A top-up is a transfer, not spending.")]
+
+    def cmd_cancel(self, args: str) -> list[Reply]:
+        aw = self.awaiting()
+        if aw is None:
+            return [Reply("Nothing to cancel.")]
+        self.drop(aw)
+        return [Reply("Cancelled. Nothing saved.")]
+
     # ------------------------------------------------------------------ /income
     def cmd_income(self, args: str) -> list[Reply]:
-        toks = args.split()
-        if not toks:
-            return [Reply("Usage: /income 3500 salary dbs   (optional: gross 5200 deductions 1000)")]
-        amount = _amt(toks[0].lstrip("+"))
-        gross = deductions = bonus = None
-        rest, i = [], 1
-        while i < len(toks):
-            t = toks[i].lower()
-            if t in ("gross", "deductions", "bonus") and i + 1 < len(toks):
-                v = _amt(toks[i + 1])
-                if t == "gross":
-                    gross = v
-                elif t == "deductions":
-                    deductions = v
-                else:
-                    bonus = v
-                i += 2
-                continue
-            rest.append(toks[i])
-            i += 1
-        acct = None
-        for L in (2, 1):
-            for j in range(len(rest)):
-                cand = " ".join(rest[j:j + L])
-                a = find_account(self.repo, cand)
-                if a:
-                    acct, rest = a, rest[:j] + rest[j + L:]
+        if not args.strip():
+            return [Reply("Expected: Source, Amount, Account, Gross, Deductions\nExample: Salary, 3500, DBS Bank   (gross and deductions are optional)")]
+        if "," in args:
+            f = T["income_entry"].parse(args, self.today())
+            amount, source, gross, deductions, bonus = f["amount"], f["source"], f["gross"], f["deductions"], None
+            acct = find_account(self.repo, f["account"]) if f["account"] else None
+        else:
+            toks = args.split()
+            amount = _amt(toks[0].lstrip("+"))
+            gross = deductions = bonus = None
+            rest, i = [], 1
+            while i < len(toks):
+                t = toks[i].lower()
+                if t in ("gross", "deductions", "bonus") and i + 1 < len(toks):
+                    v = _amt(toks[i + 1])
+                    if t == "gross":
+                        gross = v
+                    elif t == "deductions":
+                        deductions = v
+                    else:
+                        bonus = v
+                    i += 2
+                    continue
+                rest.append(toks[i])
+                i += 1
+            acct = None
+            for L in (2, 1):
+                for j in range(len(rest)):
+                    cand = " ".join(rest[j:j + L])
+                    a = find_account(self.repo, cand)
+                    if a:
+                        acct, rest = a, rest[:j] + rest[j + L:]
+                        break
+                if acct:
                     break
-            if acct:
-                break
-        source = " ".join(rest) or "Income"
+            source = " ".join(rest) or "Income"
+
         implied = check_payslip(gross, deductions, amount)
         if implied is not None:
             p = self.pend("confirm", {"do": "income", "args": {"amount": str(amount), "source": source, "account": acct.id if acct else "", "gross": str(gross), "deductions": str(deductions)}})
             return [Reply(f"⚠️ Gross minus deductions is {fmt(implied)}, but you entered {fmt(amount)} received. Which is right?",
                           self.buttons(p, [(f"Received {fmt(amount)}", "ok", ""), (f"Received {fmt(implied)}", "alt", str(implied)), ("Cancel", "cancel", "")]))]
         if acct is None:
-            p = self.pend("income_acct", {"amount": str(amount), "source": source, "gross": str(gross) if gross else "", "deductions": str(deductions) if deductions else ""})
+            p = self.pend("income_acct", {"amount": str(amount), "source": source, "gross": str(gross) if gross else "", "deductions": str(deductions) if deductions else ""}, awaiting_text=True)
             accts = [a for a in self.repo.all(Account) if a.status == ACTIVE and a.type != AccountType.VOUCHER and not a.is_liability]
-            return [Reply("Which account did it go into?", self.buttons(p, *[[(a.name, "acct", a.id) for a in accts[i:i + 3]] for i in range(0, len(accts), 3)]))]
+            return [Reply("Which account did it go into? Tap one, or type a name to add a new account.",
+                          self.buttons(p, *[[(a.name, "acct", a.id) for a in accts[i:i + 3]] for i in range(0, len(accts), 3)], [("Cancel", "cancel", "")]))]
         return [self._save_income(amount, source, acct.id, gross, deductions, bonus)]
 
     def _save_income(self, amount, source, acct_id, gross=None, deductions=None, bonus=None) -> Reply:
@@ -202,7 +245,7 @@ class CommandsV1:
         hits.sort(key=lambda e: e.spend_date, reverse=True)
         if not hits:
             return [Reply(f'No entries match "{args}".')]
-        lines = [f"{e.spend_date:%-d %b}  {fmt(e.amount)}  {e.description or self.cat_name(e.category_id)}" for e in hits[:15]]
+        lines = [f"{fdate(e.spend_date)}  {fmt(e.amount)}  {e.description or self.cat_name(e.category_id)}" for e in hits[:15]]
         total = sum((idx.net(e) for e in hits), ZERO)
         return [Reply(f"{len(hits)} entries, net {fmt(total)}:\n" + "\n".join(lines) + ("\n..." if len(hits) > 15 else ""))]
 
@@ -220,13 +263,17 @@ class CommandsV1:
         toks = args.split()
         b, today = self.badge(), self.today()
         if toks and toks[0].lower() == "set":
-            if len(toks) < 3:
-                return [Reply("Usage: /budget set food 650   (or: total, yearly)")]
-            try:
-                amount = _amt(toks[-1])
-            except LedgerError:
-                return [Reply("I need a number, for example: /budget set food 650")]
-            name = " ".join(toks[1:-1])
+            if "," in args:
+                f = T["budget_set"].parse(args.split(None, 1)[1] if len(args.split(None, 1)) > 1 else "", self.today())
+                name, amount = f["name"], f["amount"]
+            else:
+                if len(toks) < 3:
+                    return [Reply("Expected: Category (or Total, Yearly), Amount\nExample: /budget set Food, 650")]
+                try:
+                    amount = _amt(toks[-1])
+                except LedgerError:
+                    return [Reply("I need a number.\nExample: /budget set Food, 650")]
+                name = " ".join(toks[1:-1])
             if norm(name) in ("total", "monthly", "total monthly"):
                 scope = budgets.TOTAL_M
             elif norm(name) in ("yearly", "year", "total yearly"):
@@ -238,7 +285,8 @@ class CommandsV1:
                     return [Reply(f'I don\'t have a category called "{name}". Create it?', self.buttons(p, [("Create", "ok", ""), ("Cancel", "cancel", "")]))]
                 scope = f"category:{c.id}"
             budgets.set_limit(self.repo, self.now(), scope, amount)
-            out = [Reply(f"✅ {name.title()} limit is now {fmt(amount, 0)}.")]
+            name = name.title()
+            out = [Reply(f"✅ {name} limit is now {fmt(amount, 0)}.")]
             tot = budgets.limit_in_force(self.repo, budgets.TOTAL_M, today)
             ssum = budgets.category_limit_sum(self.repo, today)
             if tot and ssum > tot:
@@ -285,7 +333,7 @@ class CommandsV1:
             for r in recs:
                 ex = self.repo.get(Expense, r.expense_id)
                 d = (today - r.created).days
-                lines.append(f"{b.pre(owed_light(d))}{r.created:%-d %b} {ex.description if ex else ''}: {fmt(r.outstanding)} ({d} days)")
+                lines.append(f"{b.pre(owed_light(d))}{fdate(r.created)} {ex.description if ex else ''}: {fmt(r.outstanding)} ({d} days)")
             return [Reply("\n".join(lines), [[Button("Settle", f"x:settlehelp:{p.id}"), Button("Write off", f"x:writeoff:{p.id}")]])]
         bal = splits.balances(self.repo)
         if not bal:
@@ -298,14 +346,20 @@ class CommandsV1:
         return [Reply("\n".join(parts) + f"\nTotal owed to you: {fmt(total)}")]
 
     def cmd_settle(self, args: str, confirm: bool = False) -> list[Reply]:
-        toks = args.split()
-        if len(toks) < 2:
-            return [Reply("Usage: /settle bob 40 paynow")]
-        person = find_person(self.repo, toks[0])
+        if "," in args:
+            f = T["settle"].parse(args, self.today())
+            ptxt, amount, atxt = f["person"], f["amount"], f["account"] or ""
+        else:
+            toks = args.split()
+            if len(toks) < 2:
+                return [Reply("Expected: Person, Amount, Account\nExample: Bob, 40, PayNow")]
+            ptxt, amount, atxt = toks[0], _amt(toks[1]), " ".join(toks[2:])
+        person = find_person(self.repo, ptxt)
         if not person:
-            return [Reply(f"I don't know {toks[0].title()}. Add them with /people add.")]
-        amount = _amt(toks[1])
-        acct = find_account(self.repo, " ".join(toks[2:])) if len(toks) > 2 else None
+            return [Reply(f"I don't know {ptxt.title()}. Add them with /people add {ptxt.title()}, Friend.")]
+        acct = find_account(self.repo, atxt) if atxt else None
+        if atxt and acct is None:
+            return [Reply(f"I don't know the account {atxt}. Use one of your accounts, or add it in /settings account add.")]
         if acct is None:
             acct = next((a for a in self.repo.all(Account) if a.name.lower() == "paynow"), None) or next(iter(self.repo.all(Account)), None)
         try:
@@ -364,16 +418,32 @@ class CommandsV1:
             ppl = [p for p in self.repo.all(Person) if p.status == ACTIVE]
             return [Reply("People: " + (", ".join(f"{p.name} ({p.relationship.value})" for p in ppl) or "none yet") + "\nAdd: /people add Sam friend")]
         sub = toks[0].lower()
+        tail = args.split(None, 1)[1] if len(args.split(None, 1)) > 1 else ""
         try:
-            if sub == "add" and len(toks) >= 2:
-                rel = Relationship.FAMILY if toks[-1].lower() == "family" else Relationship.FRIEND
-                name = " ".join(toks[1:-1] if toks[-1].lower() in ("friend", "family") else toks[1:])
+            if sub == "add" and tail:
+                if "," in tail:
+                    f = T["person"].parse(tail, self.today())
+                    name, rel = f["name"], Relationship(f["relation"] or "friend")
+                else:
+                    rel = Relationship.FAMILY if toks[-1].lower() == "family" else Relationship.FRIEND
+                    name = " ".join(toks[1:-1] if toks[-1].lower() in ("friend", "family") else toks[1:])
                 p = people_core.add_person(self.repo, self.now(), name, rel)
                 return [Reply(f"✅ Added {p.name} as {p.relationship.value}.")]
-            if sub == "rename" and len(toks) >= 3:
-                p = find_person(self.repo, toks[1])
-                people_core.rename_person(self.repo, self.now(), p.id, " ".join(toks[2:]))
+            if sub == "rename" and tail:
+                bits = [b.strip() for b in tail.split(",")] if "," in tail else [toks[1], " ".join(toks[2:])]
+                p = find_person(self.repo, bits[0])
+                if not p or len(bits) < 2 or not bits[1]:
+                    return [Reply("Expected: Old name, New name\nExample: Bob, Robert")]
+                people_core.rename_person(self.repo, self.now(), p.id, bits[1])
                 return [Reply("✅ Renamed.")]
+            if sub == "merge" and "," in tail:
+                bits = [b.strip() for b in tail.split(",")]
+                drop, keep = (find_person(self.repo, bits[0]), find_person(self.repo, bits[1])) if len(bits) == 2 else (None, None)
+                if not drop or not keep:
+                    return [Reply("Expected: Name to merge away, Name to keep\nExample: Bobby, Bob")]
+                bal = splits.balance(self.repo, drop.id) + splits.balance(self.repo, keep.id)
+                p = self.pend("confirm", {"do": "merge", "args": {"keep": keep.id, "drop": drop.id}})
+                return [Reply(f"Merge {drop.name} into {keep.name}? Balances combine (total {fmt(bal)}).", self.buttons(p, [("Merge", "ok", ""), ("Cancel", "cancel", "")]))]
             if sub == "merge":
                 m = re.findall(r'"([^"]+)"|(\S+)', args)
                 names = [a or b for a, b in m][1:]
@@ -386,26 +456,44 @@ class CommandsV1:
                 bal = splits.balance(self.repo, drop.id) + splits.balance(self.repo, keep.id)
                 p = self.pend("confirm", {"do": "merge", "args": {"keep": keep.id, "drop": drop.id}})
                 return [Reply(f"Merge {drop.name} into {keep.name}? Balances combine (total {fmt(bal)}).", self.buttons(p, [("Merge", "ok", ""), ("Cancel", "cancel", "")]))]
+            if sub == "set" and len(toks) >= 2:
+                bits = [b.strip() for b in args[3:].split(",")]
+                p = find_person(self.repo, bits[0])
+                if not p or len(bits) < 2 or bits[1].lower() not in ("friend", "family"):
+                    return [Reply("Expected: Name, Friend or Family\nExample: Sam, Family")]
+                p.relationship = Relationship(bits[1].lower())
+                self.repo.update(p)
+                return [Reply(f"✅ {p.name} is now {p.relationship.value}.")]
             if sub == "archive" and len(toks) >= 2:
                 p = find_person(self.repo, toks[1])
                 people_core.archive_person(self.repo, self.now(), p.id)
                 return [Reply(f"✅ Archived {p.name}. History is kept.")]
         except (LedgerError, AttributeError) as e:
             return [Reply(str(e) if isinstance(e, LedgerError) else "I couldn't find that person.")]
-        return [Reply("Usage: /people add Sam friend | rename Bob Robert | merge \"Bobby\" into \"Bob\" | archive Sam")]
+        return [Reply("Examples:\n/people add Sam, Friend\n/people rename Bob, Robert\n/people merge Bobby, Bob\n/people set Sam, Family\n/people archive Sam")]
 
     # ------------------------------------------------------------------ /refund
     def cmd_refund(self, args: str) -> list[Reply]:
-        toks = args.split()
-        if not toks:
-            return [Reply("Usage: /refund 20 shopping cc   (or tap Refund under an entry)")]
-        amount = _amt(toks[0])
-        cat = acct = None
-        for t in toks[1:]:
-            cat = cat or find_category(self.repo, t)
-            acct = acct or find_account(self.repo, t)
-        if not acct:
-            return [Reply("Which account did the refund go back to? Example: /refund 20 shopping cc")]
+        if not args.strip():
+            return [Reply("Expected: Amount, Category, Account\nExample: 20, Shopping, DBS Card")]
+        if "," in args:
+            f = T["refund"].parse(args, self.today())
+            amount = f["amount"]
+            cat = find_category(self.repo, f["category"]) if f["category"] else None
+            acct = find_account(self.repo, f["account"])
+            if f["category"] and not cat:
+                return [Reply(f"I don't have a category called {f['category']}.")]
+            if not acct:
+                return [Reply(f"I don't know the account {f['account']}.")]
+        else:
+            toks = args.split()
+            amount = _amt(toks[0])
+            cat = acct = None
+            for t in toks[1:]:
+                cat = cat or find_category(self.repo, t)
+                acct = acct or find_account(self.repo, t)
+            if not acct:
+                return [Reply("Which account did the refund go back to?\nExpected: Amount, Category, Account\nExample: 20, Shopping, DBS Card")]
         try:
             r = create_refund(self.repo, self.now(), amount=amount, account_id=acct.id, on=self.today(), category_id=cat.id if cat else "")
         except LedgerError as e:
@@ -421,7 +509,7 @@ class CommandsV1:
         lines = []
         for b in sorted(bs, key=lambda b: bills_core.next_due(b, today)):
             d = bills_core.next_due(b, today)
-            lines.append(f"{self.badge().pre(__import__('finbot.core.indicators', fromlist=['bill_light']).bill_light((d - today).days))}{b.name}: {fmt(b.amount)}{' (varies)' if b.variable else ''}, due {d:%a %-d %b} ({(d - today).days} days)")
+            lines.append(f"{self.badge().pre(__import__('finbot.core.indicators', fromlist=['bill_light']).bill_light((d - today).days))}{b.name}: {fmt(b.amount)}{' (varies)' if b.variable else ''}, due {fdate_dow(d)} ({(d - today).days} days)")
         return [Reply("\n".join(lines))]
 
     def bill_callback(self, bid: str, action: str, arg: str = "") -> list[Reply]:
@@ -429,15 +517,23 @@ class CommandsV1:
         if not b:
             return [Reply("I can't find that bill.")]
         if action == "paid":
+            if bills_core.is_cpf_only(b):                         # deducted from CPF: note it, record no spending
+                try:
+                    bills_core.mark_paid(self.repo, self.settings(), self.now(), bid, b.memo_cpf)
+                except LedgerError as e:
+                    return [Reply(str(e))]
+                src = {"medisave": "MediSave", "cpf_oa": "CPF OA", "cpf_sa": "CPF SA"}.get(b.cpf_source, "CPF")
+                return [Reply(f"✅ Noted. {fmt(b.memo_cpf)} for {b.name} comes out of {src}, so it is not counted in your spending.")]
             p = self.pend("bill_amount", {"bill_id": bid}, awaiting_text=True)
             last = b.last_amount or b.amount
-            return [Reply(f"How much did you pay? Reply with the amount.", [[Button(fmt(last), f"x:billpay:{bid}:{last}")]])]
+            cpf = f" (the other {fmt(b.memo_cpf)} comes out of CPF and isn't counted)" if b.memo_cpf else ""
+            return [Reply(f"How much did you pay{cpf}? Reply with the amount.", [[Button(fmt(last), f"x:billpay:{bid}:{last}")]])]
         if action == "snooze":
             bills_core.snooze(self.repo, bid, self.today())
             return [Reply("I'll remind you again tomorrow at 9:00.")]
         if action == "skip":
             bills_core.skip(self.repo, bid, self.today())
-            return [Reply(f"Skipped this one. Next reminder: {bills_core.next_due(self.repo.get(Bill, bid), self.today()):%-d %b}.")]
+            return [Reply(f"Skipped this one. Next reminder: {fdate(bills_core.next_due(self.repo.get(Bill, bid), self.today()))}.")]
         return [Reply("Unknown action.")]
 
     def bill_pay(self, bid: str, amount_text: str) -> list[Reply]:

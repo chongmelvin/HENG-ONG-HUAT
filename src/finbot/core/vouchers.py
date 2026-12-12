@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
-from ..domain.models import Voucher, VoucherUsage
+from ..domain.enums import AccountType
+from ..domain.models import Account, Voucher, VoucherUsage
 from ..domain.money import ZERO
 from .audit import audit
 from .ids import new_id
@@ -21,19 +22,59 @@ def active(repo, scheme: str | None = None, on: date | None = None) -> list[Vouc
     return sorted(out, key=lambda v: v.expires)
 
 
-def add_voucher(repo, now: datetime, scheme: str, amount: Decimal, expires: date, **kw) -> Voucher:
+KNOWN_SCHEMES = ["Culture Pass", "CDC", "NTUC", "Climate", "SG60", "SkillsFuture"]
+
+
+def infer_scheme(repo, name: str) -> str:
+    """The scheme is the longest known scheme the name starts with ("CDC Jan 26 batch 1" -> CDC); otherwise the name itself."""
+    known = {a.name for a in repo.all(Account) if a.type == AccountType.VOUCHER} | {v.scheme for v in repo.all(Voucher)} | set(KNOWN_SCHEMES)
+    low = name.strip().lower()
+    hits = [k for k in known if low == k.lower() or low.startswith(k.lower() + " ")]
+    return max(hits, key=len) if hits else name.strip()
+
+
+def ensure_voucher_account(repo, scheme: str) -> Account:
+    """Paying with `voucher cdc 8` needs an account of that name, so create it the first time a scheme appears."""
+    for a in repo.all(Account):
+        if a.type == AccountType.VOUCHER and a.name.lower() == scheme.lower():
+            return a
+    return repo.add(Account(id=new_id("ac"), name=scheme, type=AccountType.VOUCHER, aliases=[scheme.lower()]))
+
+
+def ensure_accounts(repo) -> None:
+    """Vouchers added by an older release have no account; create them so a voucher name always resolves."""
+    for scheme in {v.scheme for v in repo.all(Voucher)}:
+        ensure_voucher_account(repo, scheme)
+
+
+def add_voucher(repo, now: datetime, name: str, amount: Decimal, expires: date, *, links=None, **kw) -> Voucher:
+    """`name` is what you call this batch ("CDC Jan 26 batch 1"). Plain scheme names ("CDC") still work."""
     if amount <= 0:
         raise LedgerError("The amount must be more than 0.")
-    v = Voucher(id=new_id("vo"), scheme=scheme, original=amount, remaining=amount, expires=expires,
-                last_verified=now.date(), **kw)
+    name = name.strip()
+    scheme = infer_scheme(repo, name)
+    label = "" if name.lower() == scheme.lower() else name
+    if label and any((v.label or "").lower() == label.lower() and v.status == "active" for v in repo.all(Voucher)):
+        raise LedgerError(f"A voucher called {label} already exists. Give each batch its own name.")
+    ensure_voucher_account(repo, scheme)
+    v = Voucher(id=new_id("vo"), scheme=scheme, label=label, original=amount, remaining=amount, expires=expires,
+                last_verified=now.date(), links=list(links or []), **kw)
     repo.add(v)
-    audit(repo, now, "create", "vouchers", v.id, f"{scheme} {amount}")
+    audit(repo, now, "create", "vouchers", v.id, f"{name} {amount}")
     return v
+
+
+def display_name(v: Voucher) -> str:
+    return v.label or v.scheme
 
 
 def plan_consumption(repo, scheme: str, amount: Decimal, on: date) -> list[tuple[Voucher, Decimal]]:
     """Earliest-expiring eligible batch first. Raises InsufficientVoucher with what is left."""
     batches = active(repo, scheme, on)
+    if not batches:
+        gone = sorted((v for v in repo.all(Voucher) if v.scheme.lower() == scheme.lower() and v.remaining > 0 and v.expires < on), key=lambda v: v.expires)
+        if gone:
+            raise LedgerError(f"{scheme} expired on {gone[-1].expires:%d %b %y}, so it can't be used for {amount}. Pay with another account.")
     left, plan = amount, []
     for b in batches:
         take = min(b.remaining, left)

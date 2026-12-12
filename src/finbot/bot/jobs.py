@@ -9,7 +9,8 @@ from ..core.ledger import create_income
 from ..domain.enums import ACTIVE
 from ..domain.models import Bill, Card, Processed, Trip
 from ..domain.money import fmt
-from ..v2 import annual, rewards, subscriptions, trips
+from ..parsing.fields import fdate, fdate_dow
+from ..v2 import annual, investments, rewards, subscriptions, trips
 from .types import Button, Reply
 
 log = logging.getLogger(__name__)
@@ -30,9 +31,19 @@ def run_daily(engine, now: datetime | None = None) -> list[Reply]:
         if bill.kind == "income":
             continue
         when = "today" if delta == 0 else f"in {delta} days" if delta > 0 else f"{-delta} days ago (overdue)"
+        if bills_core.is_cpf_only(bill):                          # deducted from CPF: a heads-up, nothing to pay
+            src = {"medisave": "MediSave", "cpf_oa": "CPF OA", "cpf_sa": "CPF SA"}.get(bill.cpf_source, "CPF")
+            out.append(Reply(f"{engine.msg.say('bill')} {bill.name} ({fmt(bill.memo_cpf)}) comes out of {src} on {fdate_dow(due)} ({when}). Nothing to pay; it isn't counted as spending.",
+                             [[Button("Noted", f"x:billpaid:{bill.id}"), Button("Snooze", f"x:billsnooze:{bill.id}")]]))
+            continue
         last = f" Last amount: {fmt(bill.last_amount or bill.amount)}." if (bill.last_amount or bill.amount) else ""
-        out.append(Reply(f"{b.pre(light)}{engine.msg.say('bill')} {bill.name} is due {due:%a %-d %b} ({when}).{last}",
+        cpf = f" Another {fmt(bill.memo_cpf)} comes out of CPF." if bill.memo_cpf else ""
+        out.append(Reply(f"{b.pre(light)}{engine.msg.say('bill')} {bill.name} is due {fdate_dow(due)} ({when}).{last}{cpf}",
                          [[Button("Paid", f"x:billpaid:{bill.id}"), Button("Snooze", f"x:billsnooze:{bill.id}"), Button("Skip", f"x:billskip:{bill.id}")]]))
+    # monthly investment plans: daily from the plan day until you log the buy, skip the month, or the month ends
+    for plan, h in investments.plans_due(repo, today):
+        out.append(Reply(f"💰 {engine.msg.say('bill')} {h.symbol}: your {fmt(plan.amount)} monthly buy (planned for the {plan.day}th) isn't logged yet.",
+                         [[Button(f"Log {fmt(plan.amount, 0)} now", f"x:planlog:{plan.id}"), Button("Skip this month", f"x:planskip:{plan.id}"), Button("Snooze 3 days", f"x:plansnooze:{plan.id}")]]))
     # recurring income: confirm, never post silently
     for bill in repo.find(Bill, status=ACTIVE, kind="income"):
         if bills_core.next_due(bill, today) == today:
@@ -40,13 +51,13 @@ def run_daily(engine, now: datetime | None = None) -> list[Reply]:
                              [[Button("Confirm", f"x:incconfirm:{bill.id}"), Button("Different amount", f"x:incdiff:{bill.id}"), Button("Skip", f"x:incskip:{bill.id}")]]))
     # expiries
     for v, days in vouchers.expiry_alerts(repo, today):
-        out.append(Reply(f"{b.pre(ind.expiry_light(days))}" + engine.msg.say("voucher", scheme=v.scheme, amt=fmt(v.remaining), days=days),
+        out.append(Reply(f"{b.pre(ind.expiry_light(days))}" + engine.msg.say("voucher", scheme=vouchers.display_name(v), amt=fmt(v.remaining), days=days) + f" (expires {fdate(v.expires)})" + "".join(f"\n🔗 {u}" for u in v.links),
                          [[Button("Used", "x:noop"), Button("Snooze", "x:noop"), Button("Extended", f"x:voucher:{v.id}:expired")]]))
     for v in vouchers.expire_overdue(repo, now):
-        out.append(Reply(f"{b.pre(ind.RED)}{v.scheme} voucher {fmt(v.remaining)} expired on {v.expires:%-d %b}. Mark it as expired unused?",
+        out.append(Reply(f"{b.pre(ind.RED)}{vouchers.display_name(v)} ({fmt(v.remaining)}) expired on {fdate(v.expires)}. Mark it as expired unused?",
                          [[Button("Confirm", f"x:voucher:{v.id}:expired"), Button("It was extended", "x:noop")]]))
     for it, days, light in items_core.warranty_alerts(repo, today):
-        out.append(Reply(f"{b.pre(light)}{it.name} warranty ends {it.warranty_end:%-d %b %Y} ({days} days)." + (f" Receipt: {it.receipt_link}" if it.receipt_link else "")))
+        out.append(Reply(f"{b.pre(light)}{it.name} warranty ends {fdate(it.warranty_end)} ({days} days)." + (f" Receipt: {it.receipt_link}" if it.receipt_link else "")))
     for prog, bal, days in rewards.expiry_alerts(repo, today):
         out.append(Reply(f"{b.pre(ind.expiry_light(days))}{prog.name}: {bal.balance:,.0f} {prog.kind.value} {'expire in ' + str(days) + ' days' if days > 0 else 'have expired'}."))
     for sub, kind, days in subscriptions.reminders(repo, today):

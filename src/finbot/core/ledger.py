@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Optional
 
 from ..domain.enums import ACTIVE, AccountType, Bucket
@@ -74,10 +74,53 @@ class ExpenseInput:
 
 
 @dataclass
+class TopUp:
+    transfer: Transfer
+    account: Account
+    source: Account
+    had: Decimal                  # the account's balance before this expense
+    source_after: Decimal         # the funding account's balance after the top-up
+
+
+@dataclass
 class ExpenseResult:
     expense: Expense
     receivables: list[Receivable]
     claim: Optional[Claim] = None
+    topups: list[TopUp] = field(default_factory=list)
+
+
+def plan_topups(repo, settings: Settings, payments: list[Payment], on: date) -> list[tuple[Account, Account, Decimal, Decimal, Decimal]]:
+    """Accounts linked to a funding account that this spending would take to zero or below: [(account, source, amount, had, source_after)].
+
+    The top-up is the shortfall, rounded up to the account's top-up step (if it has one).
+    """
+    from . import networth
+    if not any((a := repo.get(Account, p.account_id)) and a.topup_from for p in payments):
+        return []
+    if not networth._after(settings, on):                # entries before the first snapshot never touch balances
+        return []
+    bal = networth.computed_balances(repo, settings, on)
+    spend: dict[str, Decimal] = {}
+    for p in payments:
+        spend[p.account_id] = spend.get(p.account_id, ZERO) + p.amount
+    out = []
+    for aid, amt in spend.items():
+        a = repo.get(Account, aid)
+        if not a or not a.topup_from or a.is_liability or a.type == AccountType.VOUCHER or a.topup_from == a.id:
+            continue
+        src = repo.get(Account, a.topup_from)
+        if not src or src.status != ACTIVE:
+            continue
+        had = bal.get(a.id, ZERO)
+        need = amt - had
+        if need <= 0:
+            continue
+        step = a.topup_amount
+        top = need if step <= 0 else (need / step).to_integral_value(rounding=ROUND_CEILING) * step
+        top = top.quantize(Decimal("0.01"))
+        out.append((a, src, top, had, bal.get(src.id, ZERO) - top))
+    return out
 
 
 def compute_shares(inp: ExpenseInput) -> tuple[Decimal, dict[str, Decimal]]:
@@ -126,8 +169,23 @@ def create_expense(repo, settings: Settings, inp: ExpenseInput, now: datetime) -
     for p in inp.payments:
         acct = repo.get(Account, p.account_id)
         if acct and acct.type == AccountType.VOUCHER:
-            consumed += vouchers.plan_consumption(repo, acct.name, p.amount, inp.spend_date)
+            if p.voucher_id:                                   # the payment names one specific voucher
+                from ..domain.models import Voucher
+                b = repo.get(Voucher, p.voucher_id)
+                if b is None or b.status != "active" or b.expires < inp.spend_date:
+                    raise LedgerError(f"{vouchers.display_name(b) if b else acct.name} can't be used on {inp.spend_date:%d %b %y}" + (f" (expired {b.expires:%d %b %y})." if b else "."))
+                if b.remaining < p.amount:
+                    raise vouchers.InsufficientVoucher(vouchers.display_name(b), remaining=b.remaining)
+                consumed.append((b, p.amount))
+            else:
+                consumed += vouchers.plan_consumption(repo, acct.name, p.amount, inp.spend_date)
+    plan = plan_topups(repo, settings, inp.payments, inp.spend_date)
     repo.add(exp)
+    topups = []
+    for a, src, amt, had, after in plan:                       # a top-up is a transfer, never spending
+        t = repo.add(Transfer(id=new_id("tr"), from_account=src.id, to_account=a.id, amount=amt, date=inp.spend_date, note=f"auto top-up for {inp.description or 'an entry'}", expense_id=exp.id))
+        audit(repo, now, "topup", "transfers", t.id, f"{src.name} -> {a.name} {amt}")
+        topups.append(TopUp(t, a, src, had, after))
     for batch, amt in consumed:
         vouchers.apply_consumption(repo, batch, amt, exp.id, inp.spend_date)
     recs = []
@@ -141,7 +199,7 @@ def create_expense(repo, settings: Settings, inp: ExpenseInput, now: datetime) -
         claim = Claim(id=new_id("cl"), expense_id=exp.id, claimant=inp.claimant or "Employer", amount=inp.amount)
         repo.add(claim)
     audit(repo, now, "create", "expenses", exp.id, f"{inp.amount} {inp.description}")
-    return ExpenseResult(exp, recs, claim)
+    return ExpenseResult(exp, recs, claim, topups)
 
 
 def create_income(repo, now: datetime, *, amount: Decimal, source: str, account_id: str, on: date,
@@ -219,6 +277,10 @@ def delete_expense(repo, now: datetime, expense_id: str) -> dict:
             summary["claim_left"] = c.paid_amount  # payout stays as an unapplied reimbursement
         else:
             repo.delete(Claim, c.id)
+    for t in repo.find(Transfer, expense_id=expense_id):    # the automatic top-up made for this entry goes with it
+        t.status = "deleted"
+        repo.update(t)
+        summary["topups_removed"] = summary.get("topups_removed", ZERO) + t.amount
     exp.status = "deleted"
     repo.update(exp)
     audit(repo, now, "delete", "expenses", expense_id)

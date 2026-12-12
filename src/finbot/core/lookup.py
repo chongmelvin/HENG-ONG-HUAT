@@ -47,3 +47,28 @@ def suggest_person(repo, text: str) -> Optional[Person]:
 def name_of(repo, cls, id: str, default: str = "?") -> str:
     o = repo.get(cls, id)
     return o.name if o else default
+
+
+def _damerau_le1(a: str, b: str) -> bool:
+    """True when b is a with one letter inserted, removed, replaced or two neighbours swapped."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def near_name(items, text: str):
+    """An existing item whose name is one typo away from `text` ("bbo" -> Bob). Used to ask before creating a near-duplicate."""
+    t = norm(text)
+    if len(t) < 3:
+        return None
+    for it in items:
+        for n in [it.name, *getattr(it, "aliases", [])]:
+            if norm(n) != t and _damerau_le1(t, norm(n)) and len(norm(n)) >= 3:
+                return it
+    return None

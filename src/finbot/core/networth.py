@@ -13,7 +13,7 @@ from typing import Optional
 
 from ..domain.enums import ACTIVE, AccountType, AssetGroup
 from ..domain.models import (Account, Adjustment, Balance, Claim, Expense, Holding, Income, Receivable, Refund,
-                             Settings, Settlement, Snapshot, Transfer)
+                             Settings, Settlement, Snapshot, Trade, Transfer)
 from ..domain.money import ZERO
 from .audit import audit
 from .ids import new_id
@@ -60,6 +60,9 @@ def computed_balances(repo, settings: Settings, as_of: Optional[date] = None) ->
             add(c.account_id, c.paid_amount, c.paid_date)
     for a in repo.all(Adjustment):
         add(a.account_id, a.amount, a.date)
+    for tr in repo.all(Trade):                           # a buy moves cash into holdings (not an expense); a sell returns it
+        if tr.account_id:
+            add(tr.account_id, -tr.amount if tr.kind == "buy" else tr.amount, tr.date)
     return bal
 
 
@@ -199,9 +202,6 @@ def _is_real(repo, account_id: str) -> bool:
 
 
 def _contributions(repo, lo: date, hi: date) -> Decimal:
-    var_ids = {a.id for a in repo.all(Account) if a.asset_group == AssetGroup.VARIABLE or a.type == AccountType.BROKERAGE}
-    return sum((t.amount for t in repo.all(Transfer) if t.status == ACTIVE and lo < t.date <= hi and t.to_account in var_ids), ZERO)
-
-
-def net_worth_light(cur: Snapshot, prev: Optional[Snapshot]) -> str:
-    return networth_light(cur.net_worth - prev.net_worth, prev.net_worth) if prev else ""
+    """Money moved into investments in (lo, hi]: buys minus sells. Holdings are variable assets; the cash that paid for
+    them is fixed, so a buy changes neither net worth nor the reconciliation gap."""
+    return sum(((t.amount if t.kind == "buy" else -t.amount) for t in repo.all(Trade) if lo < t.date <= hi), ZERO)

@@ -20,6 +20,7 @@ class Base:
         self.gate = gate or PinGate()
         self._seed = seed
         self._messenger: Optional[Messenger] = None
+        self.access_probe = None        # set by the Telegram adapter: () -> [(ok, text)] describing the live group check
 
     # ---- settings and time
     def settings(self) -> Settings:
@@ -63,9 +64,22 @@ class Base:
         payload = {**payload, "_await": awaiting_text}
         return self.repo.add(Pending(id=new_id("pd"), kind=kind, payload=payload, created=self.now()))
 
+    QUESTION_TTL = timedelta(minutes=15)
+
     def awaiting(self) -> Optional[Pending]:
-        ps = [p for p in self.repo.all(Pending) if p.payload.get("_await")]
-        return max(ps, key=lambda p: p.created) if ps else None
+        """The open question, if any. Entry questions expire after 15 minutes so a stale one can't swallow tomorrow's
+        message; setup questions last a day."""
+        now = self.now()
+        live = []
+        for p in self.repo.all(Pending):
+            if not p.payload.get("_await"):
+                continue
+            ttl = timedelta(hours=24) if p.kind == "setup" else self.QUESTION_TTL
+            if p.created and now - p.created > ttl:
+                self.repo.delete(Pending, p.id)
+            else:
+                live.append(p)
+        return max(live, key=lambda p: p.created) if live else None
 
     def drop(self, p: Pending | str) -> None:
         self.repo.delete(Pending, p if isinstance(p, str) else p.id)

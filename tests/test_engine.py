@@ -58,11 +58,12 @@ def test_missing_amount_then_answer(eng):
     assert "S$5.50" in out and "Food" in out
 
 
-def test_unknown_account_offers_add(eng):
+def test_unknown_account_takes_a_typed_name(eng):
     r = eng.handle_text("lunch 8 grabpay")
-    assert 'I don\'t know an account called "grabpay"' in texts(r)
-    out = texts(press(eng, r, 'Add "Grabpay"'))
-    assert "Grabpay" in out and "S$8.00" in out
+    assert '"grabpay" isn\'t one of your accounts' in texts(r) and "type a name to add a new account" in texts(r)
+    assert not any(b.label.startswith("Add") for row in r[0].buttons for b in row)        # no Add button: typing is the answer
+    out = texts(eng.handle_text("GrabPay"))
+    assert "Grabpay" in out and "S$8.00" in out and "Added account Grabpay" in out
 
 
 def test_two_amounts_zero_and_future_date(eng):
@@ -70,7 +71,7 @@ def test_two_amounts_zero_and_future_date(eng):
     assert "two amounts" in texts(r)
     assert "S$45" in texts(press(eng, r, "S$45"))
     r = eng.handle_text("25 dec lunch 6 cash")
-    assert "future" in texts(r) and "25 Dec 2025" in texts(r)
+    assert "future" in texts(r) and "25 Dec 25" in texts(r)
     assert "Cancelled" in texts(press(eng, r, "Cancel"))
 
 
@@ -175,13 +176,14 @@ def test_help_and_unknown_command(eng):
     eng.guide_url = "https://example.test/guide"
     r = eng.handle_text("/help")
     assert r[0].buttons[0][0].label == "Open guide (PDF)" and "Need help ah?" in r[0].text
-    assert "/settle <person> <amount> <account>" in texts(eng.handle_text("/help settle"))
+    assert "/settle Person, Amount, Account" in texts(eng.handle_text("/help settle")) and "Example: /settle Bob, 40, PayNow" in texts(eng.handle_text("/help settle"))
     assert "Did you mean /help?" in texts(eng.handle_text("/hepl"))
+    assert "/commands" in r[0].text and "/templates" in r[0].text and "dd mmm yy" in r[0].text
 
 
 def test_voucher_quick_add_and_split_payment(eng):
     out = texts(eng.handle_text("+CDC 100 exp 31 dec"))
-    assert "Added CDC voucher" in out and "S$100.00" in out
+    assert "Added CDC: S$100.00, expires 31 Dec" in out
     r = eng.handle_text("lunch 12 voucher cdc 8 paynow 4")
     out = texts(r)
     assert "CDC S$8.00" in out and "PayNow S$4.00" in out

@@ -20,6 +20,8 @@ class Reply:
     delete_user_message: bool = False                                   # used for PIN messages
     auto_delete_s: Optional[int] = None                                 # sensitive replies (optional)
     sensitive: bool = False
+    html: bool = False                                                  # text is Telegram-HTML (used for tap-to-copy templates)
+    images: list[bytes] = field(default_factory=list)                   # PNGs sent as photos
 
 
 def rows(*row: list[tuple[str, str]]) -> list[list[Button]]:

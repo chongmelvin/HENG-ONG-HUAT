@@ -1961,3 +1961,156 @@ This replaces the tables in sections 18 and earlier summaries. Counted from the 
 | Status indicators | 11 | 3 | 22 | 36 |
 | Report engine | 12 | 0 | 16 | 28 |
 | **All areas** | **172** | **93** | **185** | **450** |
+
+---
+
+## 27. Changes After the Build: Input Format, New Names, Investments, CPF, Vouchers, Calendar, Commands
+
+This section supersedes the older input examples in sections 1 to 26 wherever they differ: **inputs are comma-separated** (`Name, Type, Balance`), **dates are `dd mmm yy`** (`31 Dec 26`; ISO `2026-12-31` is refused with the example), and the setup wizard now has 15 steps. Each case below is automated in `tests/` (file named in the last column of the summary at the end of this section).
+
+### 27.1 Sample chats
+
+**Comma input and one bad line (setup, Accounts step)**
+```
+Bot: Step 6/15 Accounts: one account per line: Name, Type, Balance. Example: DBS Bank, bank, 18200.50
+You: DBS Bank, bank, 18200.50
+     OCBC, bank, lots
+     Tiger, brokerage, 350
+Bot: ✅ DBS Bank (bank) with S$18,200.50
+     ❌ Line 2: Balance must be a number, for example 18200.50.
+        Expected: Name, Type, Balance   Example: DBS Bank, bank, 18200.50
+     ❌ Line 3: Type must be one of: bank, cash, ewallet.
+```
+
+**A new place typed in /add (the reported bug)**
+```
+You: /add            Bot: How much?        You: 5
+Bot: Which category? [Food] ...   You: (taps Food)   Bot: Which account? ...   You: (taps Cash)
+Bot: With whom? [Alone] [Bob] ... Tap names, or type names to add new people.   You: (taps Alone)
+Bot: Location? [Orchard] [Tampines] [Skip]. Tap one, or type a new place.
+You: Harbourfront
+Bot: ✅ Saved: S$5.00, Food, Cash, Alone, today.   ➕ Saved place Harbourfront.
+```
+
+**Typing a new category, account, person**
+```
+You: bubble tea 6.20 paylah      Bot: Which category is "bubble tea"? Tap one, or type a name to add a new category.
+You: Drinks                      Bot: ✅ Saved ... ➕ Added category Drinks (Monthly, no limit; set one with /budget set Drinks, 100).
+You: dinner 12 cash with bbo     Bot: I don't know a person called Bbo. Did you mean Bob? [Bob] [New: Bbo]
+You: lunch 8 grabpay             Bot: "grabpay" isn't one of your accounts. Tap one, or type a name to add a new account.   You: GrabPay
+```
+
+**Investments**
+```
+You: /buy QQQ, 100, amount, , DBS Bank, 05 Oct 26
+Bot: ✅ Bought 0.2 QQQ for S$100.00, paid from DBS Bank. You now hold 3.7 units (cost S$2,200.00).
+     Units are estimated at S$500.00 each. If your broker shows different units, tap Adjust units. [Adjust units]
+You: /invest plan QQQ, 500, 5, DBS Bank
+Bot: (5th, 9:00 and every day after until logged) Reminder ah: QQQ: your S$500.00 monthly buy (planned for the 5th) isn't logged yet. [Log S$500 now] [Skip this month] [Snooze 3 days]
+```
+
+**CPF-paid insurance**
+```
+You: /insurance add MediShield Life, Basic, Hospital, 540, yearly, 05 Jan 27, MediSave
+Bot: ✅ MediShield Life Basic saved: S$540.00 yearly, next due 05 Jan 27, from MediSave S$540.00.
+Bot: (2 Jan 27) Reminder ah: MediShield Life Basic (S$540.00) comes out of MediSave on Tue 05 Jan 27 (in 3 days). Nothing to pay; it isn't counted as spending. [Noted] [Snooze]
+```
+
+### 27.2 Test cases
+
+| ID | Type | Pri | Scenario | Input | Expected |
+| --- | --- | --- | --- | --- | --- |
+| TC-FMT-01 | H | P0 | Every template example parses | each example in `/templates` | all parse with their own spec |
+| TC-FMT-02 | H | P0 | Date format | `31 Dec 26`, `05 jan 2027`, `5-Jan-27` | accepted |
+| TC-FMT-03 | U | P0 | ISO date refused | `2026-12-31`, `31 Dec`, `31 Feb 26` | "Expected: dd mmm yy. Example: 31 Dec 26" |
+| TC-FMT-04 | H | P1 | Trailing optional fields dropped; middle skipped with an empty slot | `…, 12 Nov 26, DBS Bank, , notes` | parsed; notes keep their own commas |
+| TC-FMT-05 | U | P0 | Error names the field and shows the form | `DBS Bank, bank, lots` | "Balance must be a number … Expected … Example …" |
+| TC-FMT-06 | H | P1 | Forgiving aliases | `e-wallet`, `Annual`, `23rd`, `Var` | accepted |
+| TC-FMT-07 | H | P1 | Month arguments | `/report Oct 26`, `/calendar Oct 2026`, `/cards spend DBS Altitude, Oct 26` | parsed; older `2026-10` still works |
+| TC-FMT-08 | H | P1 | Comma forms of commands | `/settle Bob, 40, PayNow`, `/transfer 200, DBS Bank, Cash`, `/refund 20, Shopping, DBS Card`, `/budget set Food, 650`, `/people merge Bobby, Bob` | same result as before; older space forms still work |
+| TC-SET-41 | H | P0 | Accounts take balances | `DBS Bank, bank, 18200.50` | opening balance saved; becomes the first snapshot at Finish |
+| TC-SET-42 | U | P0 | Credit cards and brokerage refused in Accounts | `Tiger, brokerage, 350` | "Type must be one of: bank, cash, ewallet" |
+| TC-SET-43 | H | P0 | Card step records the balance owed | `DBS, Altitude, 4444, 15, 22, 5000, 192, Mar, miles, 907` | card account opens at −S$907.00; net worth counts it |
+| TC-SET-44 | H | P1 | Paste several lines; a bad line never blocks the good | 3 lines, 1 bad | 2 saved, 1 error with expected/example |
+| TC-SET-45 | H | P0 | Finish saves the first snapshot | tap Done | `first_snapshot_date` set; net worth = balances − owed (+ holdings at fetched prices) |
+| TC-SET-46 | H | P1 | Live access check | tap Check | one ✅/⚠️ line per item with a fix hint; Check again / Continue anyway |
+| TC-SET-47 | E | P1 | Supergroup does not mean public | not a supergroup | explains a private group is fine; warns the ID changes |
+| TC-SET-48 | E | P1 | `/setup pause` | then any message | logged normally (no stale question) |
+| TC-NEW-01 | U | P0 | Typed new location in /add (the reported bug) | `Harbourfront` at "Location?" | saved; place stored; never "cannot catch the amount" |
+| TC-NEW-02 | H | P0 | Typed new category | `Drinks` at "Which category?" | created Monthly/no limit; the unknown word becomes its alias |
+| TC-NEW-03 | H | P0 | Typed new account | `GrabPay` at the unknown-account question | created as e-wallet; entry saved |
+| TC-NEW-04 | H | P0 | Typed new friends in /add | `Bob, Sam` at "With whom?" | Sam added as a friend; both on the entry |
+| TC-NEW-05 | H | P1 | `with sam` in free text | `dinner 45 cash food with sam` | Sam added as a friend, no question |
+| TC-NEW-06 | E | P1 | Typo guard | `with bbo` | "Did you mean Bob?" [Bob] [New: Bbo]; typing instead = new person |
+| TC-NEW-07 | E | P1 | Question expiry and cancel | wait 16 min / `/cancel` / [Cancel] | next message is a new entry; nothing saved |
+| TC-NEW-08 | H | P1 | `at` syntax | `dinner 45 cash at harbourfront with bob` | place saved and set |
+| TC-NEW-09 | H | P1 | Comma form of an expense with new names | `Dinner, 120, DBS Card, Entertainment, Bob Alice, Orchard, 17 Oct 26` | category created; date 17 Oct 26 |
+| TC-NEW-10 | H | P1 | New account while logging income | `/income Salary, 3500` then `CPF Top-up` | account created; income saved |
+| TC-INV-01 | H | P0 | Buy by S$ amount, fractional | `/buy QQQ, 100, amount, , DBS Bank` | 0.2 units at S$500; cash −S$100; no expense; [Adjust units] |
+| TC-INV-02 | H | P0 | Correct estimated units | 0.198732 | units and price fixed; money paid unchanged |
+| TC-INV-03 | H | P1 | Buy by units with price and date | `/buy QQQ, 0.25, units, 480, DBS Bank, 05 Oct 26` | S$120.00; not estimated |
+| TC-INV-04 | U | P0 | Unknown symbol / account / date / value / no price | various | specific message with example |
+| TC-INV-05 | H | P1 | Default funding account | holding on Tiger, brokerage account Tiger | paid from Tiger |
+| TC-INV-06 | H | P0 | Monthly plan reminder | `/invest plan QQQ, 500, 5, DBS Bank` | silent before the 5th; daily from the 5th until logged; stops that month; fresh next month |
+| TC-INV-07 | H | P1 | Skip and Snooze | taps | skip silences the month; snooze waits 3 days |
+| TC-INV-08 | H | P0 | Snapshot asks brokerage cash only | `/snapshot` with a brokerage account | "the uninvested cash only … not your portfolio total" |
+| TC-INV-09 | H | P0 | Buys are contributions, not gaps | buy, market move, snapshot | gap 0; bridge market = 1.2 × price change; unexplained 0 |
+| TC-INV-10 | H | P1 | Setup investments step | cash, holdings, plan lines | accounts/holdings/plan created; bad symbol rejected |
+| TC-CPF-01 | H | P0 | MediSave-paid premium | `…, MediSave` | reminder only; no expense; counted in premium totals as CPF |
+| TC-CPF-02 | H | P0 | Part-CPF premium | `…, 1200, …, DBS Bank, 300` | only S$900 is an expense; S$300 noted as MediSave |
+| TC-CPF-03 | U | P1 | `CPF` alone / CPF part too large / unknown account | | "Say which CPF account…" / "can't be more than the premium" / "I don't know the account" |
+| TC-VCH-01 | H | P0 | Named batches with links | `CDC Jan 26 batch 1, 92, 31 Dec 26, https://…` | scheme CDC inferred; links saved; paying `voucher cdc 8` uses earliest-expiring batch first |
+| TC-VCH-02 | U | P1 | Duplicate name / bad link | | "Give each batch its own name" / "must be links starting with http" |
+| TC-VCH-03 | H | P1 | Year shown | `/vouchers`, alerts | `31 Dec 26 (45 days)`; links listed |
+| TC-CAL-01 | H | P0 | Calendar image | `/calendar Oct 26` | PNG heat-map; same thresholds as the PDF; B and L markers; monthly report attaches it |
+| TC-CAL-02 | U | P2 | Bad month | `/calendar soon` | "Expected: mmm yy. Example: Oct 26" |
+| TC-HLP-01 | H | P0 | `/commands` | | every live command once, grouped, under one message; v2 listed as live |
+| TC-HLP-02 | H | P0 | `/templates` | | every template with a tap-to-copy example; `/templates insurance` shows one |
+| TC-HLP-03 | H | P1 | Command menu | startup | Telegram "/" menu filled from the same list |
+| TC-HLP-04 | H | P0 | Guide | `/help` PDF | v2 under the live sections; templates page generated from `templates.py`; "Coming later" lists only unbuilt items |
+| TC-STO-01 | H | P0 | Header migration | an older Sheet missing the newest columns | header extended automatically; renamed or reordered headers still refused |
+| TC-STO-02 | H | P0 | Sheet quota | first start, restart, setup, 12 expenses in a minute | 2 writes + 2 reads, then 2 reads; one request per message; nothing dropped on a failed flush |
+
+Automated in: `test_fields_templates.py` (FMT), `test_setup.py` (SET), `test_new_names.py` (NEW), `test_investing_flow.py` and `test_core_changes.py` (INV, CPF, VCH), `test_calendar_image.py` (CAL), `test_help_commands.py` (HLP), `test_sheets_repo.py` (STO).
+
+### 27.3 Payment-list entries, vouchers and linked top-up (added later)
+
+The entry form is `Description, Category, Payment, Payment…` where each payment is `amount name` (an account or a voucher). The total is the sum of the payments. The older `Description, Amount, Account, …` form still works but is no longer documented.
+
+**Sample chats**
+```
+You: Chicken rice, food, $5 2026 CDC, $1.80 PAYLAH
+Bot: ✅ Saved lah. S$6.80, Food, 2026 CDC S$5.00 + PayLah S$1.80, Alone, today.
+     🎟 2026 CDC left: S$87.00
+You: /topup PayLah, DBS Bank, 50
+Bot: ✅ PayLah now tops up from DBS Bank in steps of S$50.00 whenever spending would take it below zero. A top-up is a transfer, not spending.
+You: Kopi, food, $1.80 PAYLAH
+Bot: ✅ Saved ... 🔄 Topped up PayLah S$50.00 from DBS Bank (it had S$0.00).
+```
+
+| ID | Type | Pri | Scenario | Input | Expected |
+| --- | --- | --- | --- | --- | --- |
+| TC-PAY-01 | H | P0 | Voucher plus e-wallet in one entry | `Chicken rice, food, $5 2026 CDC, $1.80 PAYLAH` | S$6.80 Food; voucher −S$5.00; PayLah −S$1.80; "🎟 2026 CDC left" shown |
+| TC-PAY-02 | H | P0 | Single payment | `Chicken rice, food, $6.80 PAYLAH` | one payment; no voucher touched |
+| TC-PAY-03 | H | P0 | Scheme name vs batch name | `$5 CDC` / `$5 CDC Jan 26 batch 1` | scheme: earliest-expiring batch; batch name: exactly that batch |
+| TC-PAY-04 | U | P0 | More than the voucher holds | `$5 2026 CDC` with S$4 left | "has only S$4.00 left"; tap an account to put the rest there; nothing saved before choosing |
+| TC-PAY-05 | U | P0 | Expired voucher | `$5 Old CDC` (expired 10 Oct 26) | "Old CDC expired on 10 Oct 26 …"; nothing saved |
+| TC-PAY-06 | U | P1 | Unknown payment name | `$2 GrabPay` | asks; typing a name creates the account; tapping uses an existing one |
+| TC-PAY-07 | H | P1 | Extras in any order | `…, with Bob Alice, split, at Orchard, 17 Oct 26` | split three ways (my share S$20 of S$60); place and date set |
+| TC-PAY-08 | U | P1 | Thousands comma | `$1,200 DBS Card` | "Write 1200, not 1,200" with the form |
+| TC-PAY-09 | U | P1 | No payment / bad extra | `Kopi, food` / `…, whenever` | explains the form; nothing saved |
+| TC-PAY-10 | H | P1 | Voucher accounts for older vouchers | voucher added before this release | account created automatically; the name resolves |
+| TC-PAY-11 | H | P0 | Undo restores the voucher | `/undo` | voucher balance returns |
+| TC-TOP-01 | H | P0 | Link command | `/topup PayLah, DBS Bank, 50`; `/topup`; `/topup off PayLah` | set, listed, removed; unknown or same account refused |
+| TC-TOP-02 | H | P0 | Spending from an empty linked account | `Kopi, food, $1.80 PAYLAH` | transfer S$50 DBS→PayLah; PayLah S$48.20; "🔄 Topped up …"; not counted as spending |
+| TC-TOP-03 | H | P0 | Step rounding and exact shortfall | S$120 needed, step 50 / no step | tops up S$150 / the exact shortfall |
+| TC-TOP-04 | H | P0 | Only the account's own part counts | voucher S$5 + PayLah S$1.80 | top-up considers only the S$1.80 |
+| TC-TOP-05 | H | P0 | Delete removes the top-up | `/undo` | transfer removed; balances back; voucher restored |
+| TC-TOP-06 | E | P1 | Unlinked accounts and pre-snapshot dates | Cash entry; entry dated before the first snapshot | no top-up |
+| TC-TOP-07 | E | P1 | Funding account also empty | top-up from DBS at 0 | warns that DBS would now be negative |
+| TC-TOP-08 | H | P1 | Setup link | `PayLah, ewallet, 85, DBS Bank, 50` | linked, even if DBS Bank is listed on a later line; unresolved link warns once, then is skipped |
+| TC-NEW-11 | H | P0 | A whole new entry beats a stale question | open "Which category?" then `Kopi, food, $2 Cash` | question dropped, entry logged, no junk category |
+| TC-NEW-12 | H | P1 | A plain name is still an answer | open question then `Drinks` | used as the answer |
+
+Automated in `test_vouchers_topup.py`.
+

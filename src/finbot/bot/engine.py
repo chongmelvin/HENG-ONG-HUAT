@@ -18,10 +18,11 @@ from ..core import bills as bills_core, budgets, claims as claims_core, items as
 from ..core.ids import new_id
 from ..core.ledger import LedgerError, recompute_split
 from ..core.pin import SENSITIVE, PinError
+from ..parsing.fields import ParseError
 from ..domain.enums import ACTIVE, Persona
 from ..domain.models import Account, Category, Expense, Pending, Processed, Settings
 from ..domain.money import D, fmt
-from ..help.registry import BY_NAME, COMMANDS, usage_text
+from ..help.registry import BY_NAME, COMMANDS, commands_text, usage_text
 from ..v2 import llm as llm_mod
 from .base import Base
 from .commands_v1 import CommandsV1
@@ -68,11 +69,24 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return out + [Reply(self.llm.answer(text))]
         return out + self.log_text(text)
 
+    def _looks_like_entry(self, text: str) -> bool:
+        """A payment-list or comma entry, or quick text with an amount plus a known account, category or payment."""
+        from ..parsing.entry_line import NUM, is_entry_line
+        from ..parsing.expense import parse_expense
+        parts = [x.strip() for x in text.split(",")]
+        if is_entry_line(text) or (len(parts) >= 2 and NUM.match(parts[1])):
+            return True
+        pe = parse_expense(self.repo, self.settings(), text, self.today())
+        return pe.amount is not None and bool(pe.account or pe.category or pe.payments)
+
     def _await_text(self, p: Pending, text: str) -> list[Reply]:
         kind = p.kind
         if kind == "pin":
             return self.pin_text(p, text)
         if kind == "draft":
+            if p.payload.get("waiting") in ("account", "category", "people", "place", "guard", "payacct", "date") and self._looks_like_entry(text):
+                self.drop(p)                       # you typed a whole new entry, not an answer: drop the old question
+                return [Reply("Dropped the open question and logged this as a new entry.")] + self.log_text(text)
             return self.draft_text(p, text)
         if kind == "edit":
             return self.edit_text(p, text)
@@ -87,6 +101,14 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return self.setup_text(p, text)
         if kind == "receipt_name":
             return self.item_name_text(p, text)
+        if kind == "trade_units":
+            return self.trade_units_text(p, text)
+        if kind == "income_acct":
+            self.drop(p)
+            d = p.payload
+            from ..core.lookup import find_account as _fa
+            acct = _fa(self.repo, text.strip()) or self._make_account(text)
+            return [self._save_income(D(d["amount"]), d["source"], acct.id, D(d["gross"]) if d["gross"] else None, D(d["deductions"]) if d["deductions"] else None)]
         if kind == "voucher_expiry":
             return self.voucher_expiry_text(p, text)
         if kind == "income_amount":
@@ -112,7 +134,7 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return [Reply("I don't know that one." + (f" Did you mean /{close[0]}?" if close else " Try /help."))]
         try:
             return fn(args)
-        except LedgerError as e:
+        except (LedgerError, ParseError) as e:
             return [Reply(str(e))]
 
     # ---- PIN (plain wording always)
@@ -143,19 +165,39 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return [Reply("Wrong PIN. Sensitive commands are locked for 15 minutes. Normal logging still works.", delete_user_message=True)]
         return [Reply(f"Wrong PIN. {state} {'try' if state == '1' else 'tries'} left.", delete_user_message=True)]
 
-    # ---- /help
+    # ---- /help, /commands, /templates
     def cmd_help(self, args: str) -> list[Reply]:
         if args.strip():
             u = usage_text(args)
-            return [Reply(u or f"I don't know a command called {args.strip()}. Send /help for the list.")]
+            return [Reply(u or f"I don't know a command called {args.strip()}. Send /commands for the list.")]
         intro = self.msg.say("help_intro")
-        body = (f"{intro}\nLog: just type, e.g. chicken rice 5.50 paylah\n/add guided entry   /undo   /search\n/budget   /owed   /settle   /refund   /with\n"
-                "/report   /calendar   /review   /setup\nFull guide with examples of every flow (PDF):")
+        body = (f"{intro}\nLog: just type, e.g. chicken rice 5.50 paylah, or use /add\n/commands  every command in one list\n/templates  copy-paste forms for every comma-separated input\n"
+                "Inputs are comma-separated and dates are dd mmm yy (31 Dec 26).\nFull guide with examples of every flow (PDF):")
         btn = [[Button("Open guide (PDF)", f"url:{self.guide_url}")]] if self.guide_url else []
         files = []
         if not self.guide_url and self.guide_pdf:
             files = [("finance-bot-help-guide.pdf", self.guide_pdf())]
         return [Reply(body, btn, files=files)]
+
+    def cmd_commands(self, args: str) -> list[Reply]:
+        return [Reply(commands_text())]
+
+    def cmd_templates(self, args: str) -> list[Reply]:
+        """Copy-paste forms. Tap a form in Telegram to copy it, then edit the values."""
+        from ..templates import GROUPS, T
+        from .htmlfmt import to_html
+        key = args.strip().lower().replace(" ", "_")
+        if key:
+            t = T.get(key) or next((x for x in T.values() if key in x.key or key in x.title.lower().replace(" ", "_")), None)
+            if not t:
+                return [Reply("I don't have that template. Send /templates for the list: " + ", ".join(T))]
+            return [Reply(to_html(f"{t.title}\n`{t.expected}`\n" + "\n".join(f"`{e}`" for e in t.examples) + (f"\n{t.note}" if t.note else "")), html=True)]
+        out = []
+        for group, keys in GROUPS:
+            lines = [f"{group}\n"] + [f"{T[k].title}\n`{T[k].example}`\n" for k in keys]
+            out.append(Reply(to_html("\n".join(lines).rstrip()), html=True))
+        out[0].text = to_html("Copy a form below, change the values and send it. Fields marked * in /templates <name> are optional; leave a slot empty to skip it. Dates: dd mmm yy.\n\n") + out[0].text
+        return out
 
     # ---- /settings
     def cmd_settings(self, args: str) -> list[Reply]:
@@ -240,6 +282,9 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
         if k == "confirm":
             return self.do_confirm(p, action, arg)
         if k == "income_acct":
+            if action == "cancel":
+                self.drop(p)
+                return [Reply("Cancelled. Nothing saved.")]
             self.drop(p)
             d = p.payload
             from ..domain.money import ZERO
@@ -345,12 +390,38 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
         if k == "itemfile":
             it = self.repo.get(items_core.Item, parts[1])
             return [Reply(f"{it.name}: here is the file.", file_ids=[it.file_id])] if it and it.file_id else [Reply("I don't have a file saved for that item.")]
+        if k == "tradeunits":
+            self.pend("trade_units", {"trade_id": parts[1]}, awaiting_text=True)
+            return [Reply("How many units does your broker show for this purchase? Example: 0.198732")]
+        if k in ("planlog", "planskip", "plansnooze"):
+            return self.plan_callback(k, parts[1])
         if k == "retrypdf":
             y, m = parts[1].split("-")
             return self.monthly_report(int(y), int(m))
         if k in ("tripend", "trippause"):
             return self.cmd_trip("end" if k == "tripend" else "pause")
         return [Reply("Unknown button.")]
+
+    def plan_callback(self, action: str, plan_id: str) -> list[Reply]:
+        from ..v2 import investments as inv
+        from ..domain.models import Holding, InvestmentPlan
+        plan = self.repo.get(InvestmentPlan, plan_id)
+        if plan is None:
+            return [Reply("I can't find that plan.")]
+        h = self.repo.get(Holding, plan.holding_id)
+        if action == "planskip":
+            inv.skip_plan(self.repo, plan_id, self.today())
+            return [Reply(f"Skipped {h.symbol} for this month. I'll remind you again next month.")]
+        if action == "plansnooze":
+            inv.snooze_plan(self.repo, plan_id, self.today(), 3)
+            return [Reply(f"I'll remind you about {h.symbol} again in 3 days.")]
+        try:
+            inv.refresh_one(self.repo, self.prices, h, self.today(), self.fx)
+            t = inv.log_plan_buy(self.repo, self.now(), plan_id)
+        except LedgerError as e:
+            return [Reply(str(e))]
+        acct = self.repo.get(Account, t.account_id) if t.account_id else None
+        return [self._buy_reply(t, h, acct)]
 
     def income_template(self, bill_id: str, action: str) -> list[Reply]:
         from ..domain.models import Bill

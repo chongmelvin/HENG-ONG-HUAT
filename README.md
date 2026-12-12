@@ -14,9 +14,9 @@ chicken rice 5.50 paylah
 
 | Release | What | Where |
 | --- | --- | --- |
-| **v1** | Setup wizard; free-text and guided entry; backdating; named people and `/with`; splits and `/settle`; budgets (Monthly vs Yearly), traffic lights, personality and scolding; refunds; bills; `/help` PDF guide; safeguards (duplicates, large amounts, PIN) | `bot/`, `core/`, `parsing/`, `messaging/` |
-| **v1.5** | Accounts, transfers, snapshots and zero-tolerance reconciliation (fixed vs variable assets); savings buckets; cards, insurance; claims; vouchers; big-ticket items and receipts; monthly message + PDF with calendar; guided review | `core/networth.py`, `core/claims.py`, `reports/` |
-| **v2** | Trips and FX; automatic investment prices; rewards and expiry; best card; subscriptions, loans, annual plan; yearly report; read-only LLM questions | `v2/` |
+| **v1** | Setup wizard (15 steps); free-text, comma-form and guided entry that accepts typed new names; backdating; named people and `/with`; splits and `/settle`; budgets (Monthly vs Yearly), traffic lights, personality and scolding; refunds; bills; `/help` PDF guide; safeguards (duplicates, large amounts, PIN) | `bot/`, `core/`, `parsing/`, `messaging/` |
+| **v1.5** | Accounts, transfers, snapshots and zero-tolerance reconciliation (fixed vs variable assets); savings buckets; cards; insurance incl. MediSave/CPF-paid premiums; claims; named voucher batches with links; big-ticket items and receipts; monthly message + PDF + calendar image; guided review | `core/networth.py`, `core/claims.py`, `reports/` |
+| **v2** | Trips and FX; holdings with automatic prices, `/buy` (fractional, by S$ or units) and monthly plans with daily reminders; rewards and expiry; card audit and comparison; best card; subscriptions, loans, annual plan; yearly report; read-only LLM questions | `v2/` |
 
 ## Quick start
 
@@ -28,12 +28,17 @@ python scripts/seed_demo.py              # sample monthly and yearly PDFs
 Deploying: see [docs/DEPLOY.md](docs/DEPLOY.md). Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 The sample chats and test cases from the PRD: [docs/sample-flows-and-test-cases.md](docs/sample-flows-and-test-cases.md).
 
-## Commands
+## Commands, templates and formats
 
-`/start /setup /add /income /undo /search /today /budget /owed /settle /with /people /refund /bills /report /settings /help`
-(v1) · `/accounts /transfer /networth /snapshot /allocate /buckets /claims /claim /vouchers /item /insurance /coverage /cards /calendar /day /review /export`
-(v1.5) · `/trip /invest /rewards /bestcard /subs /loans /yearplan /fees` and plain-language questions (v2).
-`/help` in the group sends the full guide (generated from `help/registry.py`, so it can't drift).
+`/commands` in the chat lists every command in one message (no PDF needed), `/help <command>` gives a one-line reminder with an example, and `/templates` gives a copy-paste form for every input. Telegram's native "/" menu is filled from the same list, and so is the PDF guide, so none of them can drift.
+
+- **Inputs are comma-separated**: `DBS Bank, bank, 18200.50`. Spaces and capitals don't matter; trailing optional fields can be dropped; leave an empty slot to skip one in the middle (`…, DBS Bank, , notes`). In setup you can paste several lines at once; good lines are saved even if another fails.
+- **Dates are `dd mmm yy`**: `31 Dec 26` (`2026-12-31` is refused with the example). Months are `Oct 26`. Entries also accept `y`, `-2d` and `12 oct`.
+- **Entries**: quick text works (`chicken rice 5.50 paylah`, `grab 12 cc with bob at harbourfront`). The comma form lists the payments, so you name the voucher yourself: `Chicken rice, food, $5 2026 CDC, $1.80 PAYLAH` pays S$5 from the 2026 CDC voucher and S$1.80 from PayLah. Extras after the payments: `with Bob Alice`, `at Orchard`, `split`, `#claim Acme`, a date.
+- **Linked top-up**: `/topup PayLah, DBS Bank, 50` (or `PayLah, ewallet, 85, DBS Bank, 50` in setup). If spending would take PayLah below zero, the bot first records a transfer from DBS Bank, in steps of S$50 (blank = the exact shortfall). A top-up is a transfer, never spending, and is removed with its entry.
+- **Typing a new name creates it**: while a question is open (category, account, people, place) a typed reply is the answer, and a new name is simply created. A name one typo away from an existing one is asked about first. `/cancel` drops a question; questions expire after 15 minutes.
+
+Setup is 15 steps: Basics, Security, Access check, Categories, Budgets, Accounts (with balances), Income, Bills, People, Places, Credit cards (with the balance owed), Insurance, Vouchers, Investments, Finish. Finish saves your starting balances as your first snapshot, so `/snapshot` is only needed from month-end.
 
 ## How the tricky rules are implemented
 
@@ -71,8 +76,12 @@ These are honest limits of this first build, not hidden behaviour:
 2. **Price sources are placeholders.** `YahooProvider` uses an unofficial endpoint and `CoinGeckoProvider` a public one. Pick a source you trust (PRD open question) and implement `PriceProvider`.
 3. **`/calendar` in chat is a text grid**; the colour calendar is in the PDF.
 4. **PDF retry** after a failed render is a manual button, not a timed retry.
-5. **Setup covers v1 and v1.5 modules.** Holdings, earn rules, subscriptions and loans are added with commands (`/invest add`, `/rewards rule`, `/subs add`, `/loans add`, `/yearplan add`) rather than wizard steps.
+5. **Earn rules, subscriptions, loans and the yearly plan** are added with commands (`/rewards rule`, `/subs add`, `/loans add`, `/yearplan add`), not wizard steps. Everything else has a setup step.
 6. **Google Sheets has a quota** (about 60 read and 60 write requests per minute per user). The storage layer is built around it (see below), but it still has no transactions. Fine for one user; migrate to SQLite/Postgres past about 50,000 rows (the `Repo` interface makes that a one-file change).
 7. **Concurrency:** one process, one user. Run a single replica.
 8. **Security:** the PIN is hashed, but it travels through Telegram before the bot deletes it. Group chats are not end-to-end encrypted. See PRD 9.4.
 9. **Card and voucher rules are yours to enter and re-verify.** The bot never states them from memory.
+10. **Typed new names have no per-item Undo.** `/undo` removes the entry; a wrongly created friend, account or category can be fixed with `/people set|rename`, or `/settings`.
+11. **Open questions live in memory**, so after a restart they (and old buttons) are gone; send `/setup` to resume the wizard.
+12. **CPF is not tracked.** MediSave/CPF-paid premiums are recorded as a source and a reminder only.
+13. **No sell flow yet** for investments; `/buy` records purchases and the holding can be corrected in the Sheet.

@@ -28,14 +28,14 @@ class FakeSS:
     def __init__(self):
         self.tabs, self.reads, self.writes, self.fail_writes, self.bodies, self._id = {}, 0, 0, 0, [], 0
 
-    def _add(self, title, grid=1000):
+    def _add(self, title, grid=1000, cols=6):
         self._id += 1
-        self.tabs[title] = {"id": self._id, "grid": grid, "rows": []}
+        self.tabs[title] = {"id": self._id, "grid": grid, "cols": cols, "rows": []}
         return self.tabs[title]
 
     def fetch_sheet_metadata(self):
         self.reads += 1
-        return {"sheets": [{"properties": {"title": t, "sheetId": v["id"], "gridProperties": {"rowCount": v["grid"]}}} for t, v in self.tabs.items()]}
+        return {"sheets": [{"properties": {"title": t, "sheetId": v["id"], "gridProperties": {"rowCount": v["grid"], "columnCount": v["cols"]}}} for t, v in self.tabs.items()]}
 
     def batch_update(self, body):
         self.writes += 1
@@ -44,11 +44,13 @@ class FakeSS:
         for r in body["requests"]:
             if "addSheet" in r:
                 p = r["addSheet"]["properties"]
-                t = self._add(p["title"], p["gridProperties"]["rowCount"])
+                t = self._add(p["title"], p["gridProperties"]["rowCount"], p["gridProperties"]["columnCount"])
                 out.append({"addSheet": {"properties": {"title": p["title"], "sheetId": t["id"], "gridProperties": {"rowCount": t["grid"]}}}})
             elif "updateSheetProperties" in r:
                 p = r["updateSheetProperties"]["properties"]
-                next(v for v in self.tabs.values() if v["id"] == p["sheetId"])["grid"] = p["gridProperties"]["rowCount"]
+                tab = next(v for v in self.tabs.values() if v["id"] == p["sheetId"])
+                tab["grid"] = p["gridProperties"].get("rowCount", tab["grid"])
+                tab["cols"] = p["gridProperties"].get("columnCount", tab["cols"])
                 out.append({})
         return {"replies": out}
 
@@ -73,7 +75,7 @@ class FakeSS:
             title, a1 = d["range"].split("!")
             t = self.tabs[title.strip("'")]
             row = int("".join(ch for ch in a1 if ch.isdigit()))
-            if row > t["grid"]:
+            if row > t["grid"] or len(d["values"][0]) > t["cols"]:
                 raise APIError(Resp(400))                      # writing beyond the grid is an error in the real API
             while len(t["rows"]) < row:
                 t["rows"].append([])
@@ -289,8 +291,8 @@ def test_bot_footprint_per_message_and_per_setup():
         return out
     w0 = ss.writes
     r = say("/start"); r = tap(r, "Confirm"); r = say("482913"); r = say("482913"); r = tap(r, "Check"); r = tap(r, "Keep these")
-    r = say("2000"); r = say("food 600, groceries 400"); r = say("12000")
-    r = say("Cash cash, DBS Bank bank, DBS Card credit_card"); r = tap(r, "Done")
+    r = say("2000"); r = say("Food, 600\nGroceries, 400"); r = say("12000")
+    r = say("Cash, cash, 100\nDBS Bank, bank, 5000"); r = tap(r, "Done")
     while any("Step" in x.text for x in r):                                       # skip the remaining modules
         r = tap(r, "Skip")
     setup_writes = ss.writes - w0
@@ -339,3 +341,34 @@ def test_stale_questions_expire_from_memory():
     clock.advance(hours=25)
     eng.pend("noop", {})
     assert len(repo.all(Pending)) == 1
+
+
+# ------------------------------------------------------------------------------------------- schema migration
+def test_a_release_that_adds_fields_extends_existing_headers_instead_of_crashing():
+    ss, repo = boot()
+    tab = ss.tabs["vouchers"]
+    tab["rows"][0] = tab["rows"][0][:-1]                                          # pretend the Sheet predates the last field
+    _, fresh = make(ss)
+    fresh.load_all()                                                              # no SchemaError
+    assert fresh.pending_ops == 1 and fresh.flush(True)
+    assert ss.tabs["vouchers"]["rows"][0] == columns(next(c for c in PERSISTED if c.__table__ == "vouchers"))
+
+
+def test_renamed_or_reordered_headers_are_still_refused():
+    ss, repo = boot()
+    row = ss.tabs["vouchers"]["rows"][0]
+    row[0], row[1] = row[1], row[0]
+    _, fresh = make(ss)
+    with pytest.raises(SchemaError):
+        fresh.load_all()
+
+
+def test_columns_grow_when_a_release_adds_more_fields_than_the_tab_has():
+    ss, repo = boot()
+    ss.tabs["categories"]["cols"] = 3                                             # an old, narrow tab
+    _, repo = make(ss)                                                            # a fresh process learns the real width from the metadata
+    repo.ensure_tabs()
+    repo.load_all()
+    repo.add(Category(id="cX", name="Pets"))
+    assert repo.flush(True)                                                       # would be a 400 without column growth
+    assert ss.tabs["categories"]["cols"] >= len(columns(Category))

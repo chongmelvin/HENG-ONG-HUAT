@@ -17,6 +17,8 @@ from ..domain.enums import ACTIVE, AccountType, Bucket
 from ..domain.models import Account, Claim, ClaimStatus, Expense, Item, Pending, ReviewSession, SavingsBucket, Voucher
 from ..domain.money import D, ZERO, fmt
 from ..parsing.dates import MONTHS
+from ..parsing.fields import ParseError, fdate, fdate_dow, parse_month_year
+from ..templates import T
 from ..reports import dataset, messages, monthly_pdf, yearly_pdf
 from .types import Button, Reply
 
@@ -36,13 +38,24 @@ class CommandsV15:
         lines = []
         for a in self.repo.all(Account):
             if a.status == ACTIVE and a.type != AccountType.VOUCHER:
-                lines.append(f"{a.name} ({a.type.value}): {fmt(bal.get(a.id, ZERO))}")
+                link = f", tops up from {self.acct_name(a.topup_from)}" + (f" ({fmt(a.topup_amount)} at a time)" if a.topup_amount else "") if a.topup_from else ""
+                lines.append(f"{a.name} ({a.type.value}): {fmt(bal.get(a.id, ZERO))}{link}")
         return [Reply("\n".join(lines) or "No accounts yet.", sensitive=True)]
 
     def cmd_transfer(self, args: str) -> list[Reply]:
+        if not args.strip():
+            return [Reply("Expected: Amount, From, To\nExample: 200, DBS Bank, Cash")]
+        if "," in args:
+            f = T["transfer"].parse(args, self.today())
+            a1, a2 = find_account(self.repo, f["from_"]), find_account(self.repo, f["to"])
+            for acct, txt in ((a1, f["from_"]), (a2, f["to"])):
+                if acct is None:
+                    return [Reply(f"I don't know the account {txt}.")]
+            create_transfer(self.repo, self.now(), from_account=a1.id, to_account=a2.id, amount=f["amount"], on=self.today())
+            return [Reply(f"✅ Transferred {fmt(f['amount'])} from {a1.name} to {a2.name}. A transfer is not an expense or income.")]
         toks = args.split()
         if len(toks) < 3:
-            return [Reply("Usage: /transfer 200 dbs cash")]
+            return [Reply("Expected: Amount, From, To\nExample: 200, DBS Bank, Cash")]
         amount = _amt(toks[0])
         accts = []
         rest = toks[1:]
@@ -65,7 +78,7 @@ class CommandsV15:
         prev = networth.previous_snapshot(self.repo, cur.date)
         b = self.badge()
         ch = (cur.net_worth - prev.net_worth) if prev else None
-        head = f"Net worth ({cur.date:%-d %b}): {fmt(cur.net_worth, 0)}"
+        head = f"Net worth ({fdate(cur.date)}): {fmt(cur.net_worth, 0)}"
         if prev:
             head += f" {b.pre(ind.networth_light(ch, prev.net_worth))}{'up' if ch >= 0 else 'down'} {fmt(abs(ch), 0)}"
         return [Reply(f"{head}\nFixed {fmt(cur.fixed, 0)} | Variable {fmt(cur.variable, 0)}\nMoney owed to you: {fmt(cur.owed, 0)}", sensitive=True)]
@@ -83,7 +96,10 @@ class CommandsV15:
         a = self.repo.get(Account, d["queue"][d["i"]])
         exp = networth.computed_balances(self.repo, self.settings()).get(a.id)
         first = self.settings().first_snapshot_date is None
-        label = f"Step {d['i'] + 1}/{len(d['queue'])}: balance of {a.name}" + (" (owed, enter as a negative number)" if a.is_liability else "") + "?"
+        if a.type == AccountType.BROKERAGE:
+            label = f"Step {d['i'] + 1}/{len(d['queue'])}: the uninvested cash only at {a.name}, not your portfolio total (your holdings are valued automatically)?"
+        else:
+            label = f"Step {d['i'] + 1}/{len(d['queue'])}: balance of {a.name}" + (" (owed, enter as a negative number)" if a.is_liability else "") + "?"
         btn = [] if first or exp is None else [[Button(f"Same as expected ({fmt(exp)})", self.cb(p, "same", str(exp)))]]
         return Reply(label, btn)
 
@@ -134,8 +150,12 @@ class CommandsV15:
     def cmd_buckets(self, args: str) -> list[Reply]:
         toks = args.split()
         if toks and toks[0] == "new" and len(toks) >= 2:
-            tgt = D(toks[-1]) if len(toks) >= 3 and re.match(r"^\d", toks[-1]) else ZERO
-            name = " ".join(toks[1:-1] if tgt else toks[1:])
+            if "," in args:
+                f = T["bucket_new"].parse(args.split(None, 1)[1], self.today())
+                name, tgt = f["name"], f["target"] or ZERO
+            else:
+                tgt = D(toks[-1]) if len(toks) >= 3 and re.match(r"^\d", toks[-1]) else ZERO
+                name = " ".join(toks[1:-1] if tgt else toks[1:])
             savings.create_bucket(self.repo, name.title(), tgt)
             return [Reply(f"✅ Created {name.title()}.")]
         rows = savings.progress(self.repo, self.today())
@@ -150,10 +170,14 @@ class CommandsV15:
         return [Reply("\n".join(lines))]
 
     def cmd_allocate(self, args: str) -> list[Reply]:
-        toks = args.split()
-        if len(toks) < 2:
-            return [Reply("Usage: /allocate 2000 house")]
-        amount, name = _amt(toks[0]), " ".join(toks[1:])
+        if "," in args:
+            f = T["allocate"].parse(args, self.today())
+            amount, name = f["amount"], f["bucket"]
+        else:
+            toks = args.split()
+            if len(toks) < 2:
+                return [Reply("Expected: Amount, Bucket\nExample: 2000, House")]
+            amount, name = _amt(toks[0]), " ".join(toks[1:])
         b = next((x for x in self.repo.all(SavingsBucket) if norm(x.name) == norm(name)), None)
         if not b:
             return [Reply(f"I don't have a bucket called {name}. Create it: /buckets new {name.title()} 50000")]
@@ -188,8 +212,16 @@ class CommandsV15:
 
     def cmd_claim(self, args: str) -> list[Reply]:
         toks = args.split()
-        if len(toks) < 3 or toks[0].lower() != "paid":
-            return [Reply("Usage: /claim paid acme 25 dbs")]
+        if not toks or toks[0].lower() != "paid":
+            return [Reply("Expected: paid Claimant, Amount, Account\nExample: /claim paid Acme, 25, DBS Bank")]
+        if "," in args:
+            f = T["claim_paid"].parse(args.split(None, 1)[1] if len(toks) > 1 else "", self.today())
+            acct = find_account(self.repo, f["account"]) if f["account"] else None
+            if f["account"] and not acct:
+                return [Reply(f"I don't know the account {f['account']}.")]
+            return self.claim_pay(f["claimant"], f["amount"], acct.id if acct else self._default_account())
+        if len(toks) < 3:
+            return [Reply("Expected: paid Claimant, Amount, Account\nExample: /claim paid Acme, 25, DBS Bank")]
         acct = find_account(self.repo, " ".join(toks[3:])) if len(toks) > 3 else None
         return self.claim_pay(toks[1], _amt(toks[2]), acct.id if acct else self._default_account())
 
@@ -203,12 +235,25 @@ class CommandsV15:
 
     # ------------------------------------------------------------------ vouchers
     def cmd_vouchers(self, args: str) -> list[Reply]:
+        if args.strip().lower().startswith("add"):
+            tail = args.strip()[3:].strip()
+            if not tail:
+                return [Reply("Expected: " + T["voucher"].expected + "\nExample: " + T["voucher"].example)]
+            f = T["voucher"].parse(tail, self.today())
+            v = vouchers.add_voucher(self.repo, self.now(), f["name"], f["amount"], f["expiry"], links=f["links"] or [])
+            return [Reply(f"✅ Added {vouchers.display_name(v)}: {fmt(v.remaining)}, expires {fdate(v.expires)}.")]
         rows = vouchers.summary(self.repo, self.today())
         if not rows:
-            return [Reply("No vouchers. Add one: +CDC 100 exp 31 dec")]
+            return [Reply("No vouchers.\nAdd one: /vouchers add " + T["voucher"].example)]
         b = self.badge()
-        lines = [f"{b.pre(r['light'])}{r['voucher'].scheme}{' ' + r['voucher'].label if r['voucher'].label else ''} {fmt(r['voucher'].remaining)}, {r['days_left']} days left (expires {r['voucher'].expires:%-d %b})" for r in rows]
+        lines = []
+        for r in rows:
+            v = r["voucher"]
+            lines.append(f"{b.pre(r['light'])}{vouchers.display_name(v)}: {fmt(v.remaining)} left, expires {fdate(v.expires)} ({r['days_left']} days)")
+            lines += [f"   🔗 {u}" for u in v.links]
         lines.append("Vouchers are not included in net worth.")
+        first = vouchers.display_name(rows[0]["voucher"])
+        lines.append(f"To spend from one, name it as a payment: Chicken rice, food, $5 {first}, $1.80 PayLah")
         return [Reply("\n".join(lines))]
 
     def voucher_quick_add(self, scheme: str, amount: str, expiry_text) -> list[Reply]:
@@ -219,7 +264,7 @@ class CommandsV15:
             self.pend("voucher_expiry", {"scheme": scheme.upper(), "amount": amount}, awaiting_text=True)
             return [Reply('When does it expire? (e.g. 31 dec, or "none")')]
         v = vouchers.add_voucher(self.repo, self.now(), scheme.upper(), D(amount), exp)
-        return [Reply(f"✅ Added {v.scheme} voucher: {fmt(v.original)}, expires {v.expires:%a %-d %b %Y}.")]
+        return [Reply(f"✅ Added {vouchers.display_name(v)}: {fmt(v.original)}, expires {fdate(v.expires)}.")]
 
     def voucher_expiry_text(self, p: Pending, text: str) -> list[Reply]:
         self.drop(p)
@@ -228,7 +273,7 @@ class CommandsV15:
             self.pend("voucher_expiry", p.payload, awaiting_text=True)
             return [Reply("I couldn't read that. Try 31 dec, or none.")]
         v = vouchers.add_voucher(self.repo, self.now(), p.payload["scheme"], D(p.payload["amount"]), exp)
-        return [Reply(f"✅ Added {v.scheme} voucher: {fmt(v.original)}.")]
+        return [Reply(f"✅ Added {vouchers.display_name(v)}: {fmt(v.original)}, expires {fdate(v.expires)}.")]
 
     def _parse_expiry(self, text: str):
         m = re.match(r"^(\d{1,2})\s+([a-z]{3,4})(?:\s+(\d{4}))?$", text.strip().lower())
@@ -265,7 +310,7 @@ class CommandsV15:
             self.drop(p)
             it = items_core.create_item(self.repo, self.now(), e, e.description or self.cat_name(e.category_id), int(arg))
             self.pend("receipt_name", {"item_id": it.id}, awaiting_text=False)
-            return [Reply(f"✅ Tracking {it.name}" + (f", warranty ends {it.warranty_end:%-d %b %Y}." if it.warranty_end else ".") + " Send the receipt or warranty now (photo or PDF).")]
+            return [Reply(f"✅ Tracking {it.name}" + (f", warranty ends {fdate(it.warranty_end)}." if it.warranty_end else ".") + " Send the receipt or warranty now (photo or PDF).")]
         return [Reply("Okay.")]
 
     def item_name_text(self, p: Pending, text: str) -> list[Reply]:
@@ -288,7 +333,7 @@ class CommandsV15:
             return [Reply("Which item is this receipt for?", self.buttons(p, *[[(i.name, "pick", i.id)] for i in its[:6]]))]
         items_core.attach_receipt(self.repo, target.id, link, file_id)
         tail = "" if link else " I couldn't make a message link here (the group must be a supergroup), so I'll send the file itself when you ask."
-        return [Reply(f"✅ Saved the receipt for {target.name}." + (f" Warranty ends {target.warranty_end:%-d %b %Y}." if target.warranty_end else "") + tail)]
+        return [Reply(f"✅ Saved the receipt for {target.name}." + (f" Warranty ends {fdate(target.warranty_end)}." if target.warranty_end else "") + tail)]
 
     def cmd_item(self, args: str) -> list[Reply]:
         if not args.strip():
@@ -300,23 +345,32 @@ class CommandsV15:
         wl = ""
         if it.warranty_end:
             days = (it.warranty_end - self.today()).days
-            wl = f", warranty to {it.warranty_end:%-d %b %Y} ({self.badge().pre(expiry_light(days))}{days} days)"
-        text = f"{it.name}, {fmt(it.price)}, bought {it.purchase_date:%-d %b %Y}{wl}."
+            wl = f", warranty to {fdate(it.warranty_end)} ({self.badge().pre(expiry_light(days))}{days} days)"
+        text = f"{it.name}, {fmt(it.price)}, bought {fdate(it.purchase_date)}{wl}."
         if it.receipt_link:
             text += f"\nReceipt: {it.receipt_link}"
         return [Reply(text, [[Button("Send file", f"x:itemfile:{it.id}")]] if it.file_id else [])]
 
     # ------------------------------------------------------------------ insurance, cards
     def cmd_insurance(self, args: str) -> list[Reply]:
+        if args.strip().lower().startswith("add"):
+            tail = args.strip()[3:].strip()
+            if not tail:
+                return [Reply("Expected: " + T["insurance"].expected + "\nExample: " + T["insurance"].example)]
+            f = T["insurance"].parse(tail, self.today())
+            ins, _ = ins_core.add_policy(self.repo, self.now(), insurer=f["insurer"], product=f["product"], type=f["type"], premium=f["premium"], frequency=f["frequency"],
+                                         next_due=f["next_due"], paid_by=f["paid_by"], cpf_part=f["cpf_part"], coverage_notes=f["notes"] or "")
+            src = f", from {ins_core.CPF_LABEL[ins.cpf_source]} {fmt(ins.cpf_part)}" if ins.cpf_source else ""
+            return [Reply(f"✅ {ins.insurer} {ins.product} saved: {fmt(ins.premium)} {ins.frequency.replace('_', '-')}, next due {fdate(ins.next_due)}{src}.", sensitive=True)]
         s = ins_core.summary(self.repo, self.today())
         if not s["policies"]:
             return [Reply("No policies yet. Add them in /setup insurance.", sensitive=True)]
         b = self.badge()
-        lines = [f"Annual premiums {fmt(s['annual'], 0)} ({fmt(s['monthly'], 0)} a month)."]
+        lines = [f"Annual premiums {fmt(s['annual'], 0)} ({fmt(s['monthly'], 0)} a month)." + (f" Of that, {fmt(s['cpf_annual'], 0)} a year comes from CPF." if s["cpf_annual"] else "")]
         if s["due_90"]:
             p, d = s["due_90"][0]
             days = (d - self.today()).days
-            lines.append(f"Next due: {b.pre(ind.bill_light(days))}{p.insurer} {fmt(p.premium, 0)} on {d:%-d %b} (in {days} days).")
+            lines.append(f"Next due: {b.pre(ind.bill_light(days))}{p.insurer} {fmt(p.premium, 0)} on {fdate(d)} (in {days} days).")
         lines.append("By type: " + ", ".join(f"{k} {fmt(v, 0)}" for k, v in s["by_type"].items()) + ".")
         return [Reply("\n".join(lines), sensitive=True)]
 
@@ -331,31 +385,60 @@ class CommandsV15:
         s, b = self.settings(), self.badge()
         if toks and toks[0] in ("spend", "compare"):
             return self.cards_analysis(toks)
-        if toks and toks[0] == "statement" and len(toks) >= 3:
-            card = next((c for c in self.repo.all(cards_core.Card) if norm(toks[1]) in norm(c.bank + " " + c.name)), None)
+        if toks and toks[0] == "statement" and len(toks) >= 2:
+            if "," in args:
+                f = T["statement"].parse(args.split(None, 1)[1], self.today())
+                ctext, total = f["card"], f["total"]
+            elif len(toks) >= 3:
+                ctext, total = toks[1], _amt(toks[2])
+            else:
+                return [Reply("Expected: Card, Statement total\nExample: /cards statement DBS Altitude, 1042.10")]
+            card = next((c for c in self.repo.all(cards_core.Card) if norm(ctext) in norm(c.bank + " " + c.name)), None)
             if not card:
                 return [Reply("I couldn't find that card.")]
-            gap = cards_core.statement_gap(self.repo, card, _amt(toks[2]), self.today())
+            gap = cards_core.statement_gap(self.repo, card, total, self.today())
             if gap == 0:
                 return [Reply(f"✅ Matches your entries.")]
-            return [Reply(f"⚠️ You logged {fmt(cards_core.cycle_spend(self.repo, card, self.today()))} for this cycle. Statement says {fmt(_amt(toks[2]))}. {'Missing' if gap > 0 else 'Extra'} {fmt(abs(gap))}.")]
+            return [Reply(f"⚠️ You logged {fmt(cards_core.cycle_spend(self.repo, card, self.today()))} for this cycle. Statement says {fmt(total)}. {'Missing' if gap > 0 else 'Extra'} {fmt(abs(gap))}.")]
         rows = cards_core.summarise(self.repo, s, self.today())
         if not rows:
             return [Reply("No cards yet. Add them in /setup cards.")]
-        return [Reply("\n".join(f"{r.card.bank} {r.card.name}: cycle {r.cycle_start:%-d %b} to {r.cycle_end:%-d %b}, spent {fmt(r.spent)}, due {r.next_due:%-d %b}, utilisation {b.pre(ind.budget_light(r.utilisation_pct))}{r.utilisation_pct:.0f}%" for r in rows))]
+        return [Reply("\n".join(f"{r.card.bank} {r.card.name}: cycle {fdate(r.cycle_start)} to {fdate(r.cycle_end)}, spent {fmt(r.spent)}, due {fdate(r.next_due)}, utilisation {b.pre(ind.budget_light(r.utilisation_pct))}{r.utilisation_pct:.0f}%" for r in rows))]
 
     def cards_analysis(self, toks: list[str]) -> list[Reply]:
         """/cards spend [card] [YYYY|YYYY-MM] and /cards compare [YYYY]. All on what the card CHARGED."""
         from ..v2 import bestcard, cardanalysis
         t = self.today()
-        arg = next((x for x in toks[1:] if re.match(r"^\d{4}(-\d{2})?$", x)), "")
+        raw = " ".join(toks[1:])
+        if "," in raw:
+            rest = [x.strip() for x in raw.split(",")]
+        else:                                                     # no commas: the period, if any, is the last word or two
+            words = raw.split()
+            if len(words) >= 2 and re.match(r"^[A-Za-z]{3,9}\.?$", words[-2]) and re.match(r"^\d{2,4}$", words[-1]):
+                rest = [" ".join(words[:-2]), " ".join(words[-2:])] if words[:-2] else [" ".join(words[-2:])]
+            elif words and (re.match(r"^\d{4}(-\d{2})?$", words[-1])):
+                rest = [" ".join(words[:-1]), words[-1]] if words[:-1] else [words[-1]]
+            else:
+                rest = [raw] if raw else []
+        arg, name_parts = "", []
+        for part in rest:
+            if re.match(r"^\d{4}$", part):
+                arg = part
+            elif re.match(r"^[A-Za-z]{3,9}\.?\s*\d{2,4}$", part) or re.match(r"^\d{4}-\d{2}$", part):
+                try:
+                    y0, m0 = parse_month_year(part)
+                    arg = f"{y0}-{m0:02d}"
+                except ParseError:
+                    name_parts.append(part)
+            else:
+                name_parts.append(part)
         if len(arg) == 7:
             y, m = int(arg[:4]), int(arg[5:])
             start, end = budgets.month_bounds(y, m)
         else:
             y = int(arg) if arg else t.year
             start, end = date(y, 1, 1), date(y, 12, 31)
-        name = " ".join(x for x in toks[1:] if x != arg)
+        name = " ".join(name_parts)
         if toks[0] == "spend":
             cards = [c for c in self.repo.all(cards_core.Card) if not name or norm(name) in norm(c.bank + " " + c.name)]
             if not cards:
@@ -365,7 +448,7 @@ class CommandsV15:
                 total, by_cat, by_month = cardanalysis.charged(self.repo, c, start, end)
                 items = bestcard.card_items(self.repo, start, end, only_card=c)
                 units = sum((bestcard.month_earn(self.repo, c, i)[0] for i in items.values()), ZERO)
-                lines = [f"{c.bank} {c.name}, {start:%-d %b %Y} to {end:%-d %b %Y}: charged {fmt(total)} (what the card billed, not your share)."]
+                lines = [f"{c.bank} {c.name}, {fdate(start)} to {fdate(end)}: charged {fmt(total)} (what the card billed, not your share)."]
                 lines += [f"  {k}: {fmt(v)}" for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])]
                 lines.append(f"Estimated earn {units:,.0f} {c.reward_type.value} (about {fmt(bestcard.unit_value(c, units))}). Check against your statements.")
                 out.append("\n".join(lines))
@@ -373,7 +456,7 @@ class CommandsV15:
         cmp = cardanalysis.compare(self.repo, start, end)
         if not cmp.cards:
             return [Reply("No cards yet. Add them in /setup cards and earn rules with /rewards rule.")]
-        lines = [f"Card comparison, {start:%-d %b %Y} to {end:%-d %b %Y}. All on what the cards charged: {fmt(cmp.pool)} in total."]
+        lines = [f"Card comparison, {fdate(start)} to {fdate(end)}. All on what the cards charged: {fmt(cmp.pool)} in total."]
         for r in cmp.cards:
             lines.append(f"{r.card.bank} {r.card.name}: charged {fmt(r.charged, 0)}, earned {fmt(r.value)}; if ALL card spend went on it: {fmt(r.sim_value)}.")
         if cmp.best:
@@ -388,16 +471,23 @@ class CommandsV15:
 
     # ------------------------------------------------------------------ calendar and day
     def cmd_calendar(self, args: str) -> list[Reply]:
+        """/calendar [Oct 26]: a colour image of net spend by day, with bills (B) and big expenses (L)."""
+        from ..reports import calendar_image
         y, m = self.today().year, self.today().month
-        if re.match(r"^\d{4}-\d{2}$", args.strip()):
-            y, m = int(args[:4]), int(args[5:7])
+        if args.strip():
+            try:
+                y, m = parse_month_year(args.strip())
+            except ParseError as e:
+                return [Reply(str(e))]
         d = dataset.monthly(self.repo, self.settings(), y, m, self.today())
-        cal = calendar.Calendar(0).monthdayscalendar(y, m)
-        rows = [f"{calendar.month_name[m]} {y} (net spend by day)", "Mo   Tu   We   Th   Fr   Sa   Su"]
-        for wk in cal:
-            rows.append(" ".join((f"{d.day_totals.get(x, 0):>4.0f}" if x else "    ") + ("*" if x in d.bill_days else " ") for x in wk))
-        no = [x for x in range(1, calendar.monthrange(y, m)[1] + 1) if x not in d.day_totals and date(y, m, x) <= self.today()]
-        return [Reply("<pre>" + "\n".join(rows) + "</pre>" + f"\n* bill due. No-entry days: {', '.join(map(str, no)) or 'none'}.\nThe PDF report has the full colour calendar.")]
+        heavy = sorted(d.day_totals.items(), key=lambda kv: -kv[1])[:3]
+        caption = f"{d.title}: " + (("heaviest days " + ", ".join(f"{k} ({fmt(v, 0)})" for k, v in heavy) + ". ") if heavy else "no entries yet. ") + "B = bill due, L = expense of S$100 or more."
+        try:
+            return [Reply(caption, images=[calendar_image.render(d)])]
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("calendar image failed")
+            return [Reply(caption + "\nThe image didn't generate; the PDF report has the same calendar.")]
 
     def cmd_day(self, args: str) -> list[Reply]:
         try:
@@ -418,10 +508,11 @@ class CommandsV15:
         if toks and toks[0].lower() == "year":
             y = int(toks[1]) if len(toks) > 1 else today.year - 1 if today.month == 1 else today.year
             return self.yearly_report(y)
-        if toks and re.match(r"^\d{4}-\d{2}$", toks[0]):
-            y, m = int(toks[0][:4]), int(toks[0][5:7])
-            if not 1 <= m <= 12:
-                return [Reply("I couldn't read that month. Try /report 2026-09.")]
+        if toks:
+            try:
+                y, m = parse_month_year(args.strip())
+            except ParseError as e:
+                return [Reply(str(e))]
         else:
             y, m = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
         return self.monthly_report(y, m)
@@ -432,9 +523,14 @@ class CommandsV15:
         if not d.entries and d.nw is None:
             return [Reply(f"{calendar.month_name[m]} report: no entries were logged this month, so there is nothing to summarise.", [[Button("Start monthly review", "x:review:1")]])]
         text = messages.monthly_message(d, self.msg)
+        from ..reports import calendar_image
+        try:
+            imgs = [calendar_image.render(d)]
+        except Exception:
+            imgs = []
         try:
             pdf = monthly_pdf.render(d)
-            return [Reply(text, [[Button("Start monthly review", "x:review:1")]], files=[(f"report-{y}-{m:02d}.pdf", pdf)])]
+            return [Reply(text, [[Button("Start monthly review", "x:review:1")]], files=[(f"report-{y}-{m:02d}.pdf", pdf)], images=imgs)]
         except Exception:
             import logging
             logging.getLogger(__name__).exception("monthly PDF failed")
@@ -489,11 +585,11 @@ class CommandsV15:
         elif step == 4:
             body = "\n".join(f"{c.claimant} {fmt(c.outstanding)} ({c.status.value})" for c in claims_core.pending(self.repo)) or "Nothing outstanding."
         elif step == 5:
-            body = "\n".join(f"{b.name} due {bills_core.next_due(b, t):%-d %b}" for b in self.repo.find(bills_core.Bill, status=ACTIVE)[:6]) or "No bills set up."
+            body = "\n".join(f"{b.name} due {fdate(bills_core.next_due(b, t))}" for b in self.repo.find(bills_core.Bill, status=ACTIVE)[:6]) or "No bills set up."
         elif step == 6:
             body = "\n".join(f"{r['voucher'].scheme} {fmt(r['voucher'].remaining)}, {r['days_left']} days" for r in vouchers.summary(self.repo, t) if r["days_left"] <= 60) or "Nothing expiring in the next 60 days."
         elif step == 7:
-            body = "\n".join(f"{i.name} warranty ends {i.warranty_end:%-d %b} ({d} days)" for i, d in items_core.expiring_within(self.repo, t, 60)) or "No warranties ending soon."
+            body = "\n".join(f"{i.name} warranty ends {fdate(i.warranty_end)} ({d} days)" for i, d in items_core.expiring_within(self.repo, t, 60)) or "No warranties ending soon."
         elif step == 8:
             body = "Run /snapshot to enter balances and reconcile."
         elif step == 9:
@@ -501,6 +597,6 @@ class CommandsV15:
         elif step == 10:
             body = "Use /budget set <category> <amount> to adjust limits, or keep them as they are."
         elif step == 11:
-            return [Reply(f"✅ Review done. Next review: {date(t.year + (t.month // 12), t.month % 12 + 1, 1):%-d %b}.")]
+            return [Reply(f"✅ Review done. Next review: {fdate(date(t.year + (t.month // 12), t.month % 12 + 1, 1))}.")]
         nxt = step + 1
         return [Reply(f"{title}\n{body}", [[Button("Next", f"x:review:{nxt}"), Button("Skip", f"x:review:{nxt}")]])]
