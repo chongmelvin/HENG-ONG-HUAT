@@ -15,6 +15,7 @@ from typing import Optional, Protocol
 import httpx
 
 from ..core.audit import audit
+from ..core.fxrates import Rates
 from ..core.ids import new_id
 from ..core.ledger import LedgerError
 from ..domain.enums import ACTIVE, AccountType, HoldingType
@@ -55,9 +56,9 @@ class CoinGeckoProvider:
 
     def price(self, h: Holding, on: date) -> tuple[Decimal, str]:
         try:
-            r = self._c.get("https://api.coingecko.com/api/v3/simple/price", params={"ids": h.symbol.lower(), "vs_currencies": "sgd"})
+            r = self._c.get("https://api.coingecko.com/api/v3/simple/price", params={"ids": h.symbol.lower(), "vs_currencies": h.currency.lower()})
             r.raise_for_status()
-            return Decimal(str(r.json()[h.symbol.lower()]["sgd"])), "SGD"
+            return Decimal(str(r.json()[h.symbol.lower()][h.currency.lower()])), h.currency
         except Exception as e:
             raise PriceError(f"coingecko {h.symbol}") from e
 
@@ -71,20 +72,20 @@ class RoutingProvider:
 
 
 class StaticPrices:
-    def __init__(self, prices: dict[str, Decimal], fail: tuple[str, ...] = ()) -> None:
-        self.prices, self.fail = prices, fail
+    def __init__(self, prices: dict[str, Decimal], fail: tuple[str, ...] = (), currencies: Optional[dict[str, str]] = None) -> None:
+        self.prices, self.fail, self.currencies = prices, fail, currencies or {}
 
     def price(self, h: Holding, on: date):
         if h.symbol in self.fail:
             raise PriceError(h.symbol)
-        return self.prices[h.symbol], "SGD"
+        return self.prices[h.symbol], self.currencies.get(h.symbol, h.currency)
 
 
 def add_holding(repo, now: datetime, *, name: str, symbol: str, type: HoldingType, units: Decimal, cost_basis: Decimal,
-                platform: str = "") -> Holding:
+                platform: str = "", currency: str = "SGD") -> Holding:
     if units <= 0 or cost_basis <= 0:
         raise LedgerError("Units and cost basis must be positive.")
-    h = repo.add(Holding(id=new_id("ho"), name=name, symbol=symbol, type=type, units=units, cost_basis=cost_basis, platform=platform))
+    h = repo.add(Holding(id=new_id("ho"), name=name, symbol=symbol, type=type, units=units, cost_basis=cost_basis, platform=platform, currency=currency.upper()))
     audit(repo, now, "create", "holdings", h.id, name)
     return h
 
@@ -95,15 +96,21 @@ class RefreshResult:
     stale: list[Holding]
 
 
+def _into(price: Decimal, cur: str, target: str, fx, today) -> Decimal:
+    if cur == target:
+        return price
+    if fx is None:
+        raise PriceError(f"no fx for {cur}")
+    return price * fx.rate(cur, target, today)
+
+
 def refresh_prices(repo, provider: PriceProvider, today: date, fx: Optional[FxProvider] = None) -> RefreshResult:
+    """Prices are kept in each holding's own currency (a provider quoting another currency is converted into it)."""
     ok, stale = [], []
     for h in repo.find(Holding, status=ACTIVE):
         try:
             price, cur = provider.price(h, today)
-            if cur != "SGD":
-                if fx is None:
-                    raise PriceError("no fx for " + cur)
-                price = price * fx.rate(cur, "SGD", today)
+            price = _into(price, cur, h.currency, fx, today)
             h.price, h.price_date = price.quantize(Decimal("0.0001")), today
             repo.update(h)
             repo.add(PricePoint(id=new_id("pp"), holding_id=h.id, date=today, price=h.price))
@@ -111,33 +118,43 @@ def refresh_prices(repo, provider: PriceProvider, today: date, fx: Optional[FxPr
         except Exception as e:
             log.warning("price refresh failed for %s: %s", h.symbol, e)
             stale.append(h)             # keep the last known price and its date
+    rates = Rates(repo, fx, today)       # remember today's rate for every currency we hold, so net worth can convert it
+    for cur in {h.currency for h in repo.find(Holding, status=ACTIVE)} - {"SGD"}:
+        rates.to_sgd(cur)
     return RefreshResult(ok, stale)
 
 
 @dataclass
 class HoldingRow:
+    """Everything in SGD (converted at the day's rate) except `native_value`, which is in the holding's own currency."""
     holding: Holding
     value: Decimal
     gain: Decimal
-    return_pct: float
+    return_pct: float             # in the holding's own currency, so exchange-rate moves are not mixed into it
     share_pct: float
     month_move: Decimal
     stale: bool
+    currency: str = "SGD"
+    native_value: Decimal = ZERO
+    cost: Decimal = ZERO
 
 
-def table(repo, today: date, month_start: Optional[date] = None) -> list[HoldingRow]:
+def table(repo, today: date, month_start: Optional[date] = None, rates: Optional[Rates] = None) -> list[HoldingRow]:
+    rates = rates or Rates(repo, None, today)
     hs = repo.find(Holding, status=ACTIVE)
-    total = sum((h.value for h in hs), ZERO)
+    rate = {h.id: rates.to_sgd(h.currency) for h in hs}
+    vals = {h.id: (h.value * rate[h.id]).quantize(Decimal("0.01")) for h in hs}
+    total = sum(vals.values(), ZERO)
     rows = []
     for h in hs:
         move = ZERO
         if month_start:
             pts = sorted([p for p in repo.find(PricePoint, holding_id=h.id) if p.date <= month_start], key=lambda p: p.date)
             if pts:
-                move = ((h.price - pts[-1].price) * h.units).quantize(Decimal("0.01"))
-        gain = h.value - h.cost_basis
-        rows.append(HoldingRow(h, h.value, gain, float(gain / h.cost_basis * 100), float(h.value / total * 100) if total else 0.0,
-                               move, bool(h.price_date and (today - h.price_date).days > 3)))
+                move = ((h.price - pts[-1].price) * h.units * rate[h.id]).quantize(Decimal("0.01"))
+        cost = (h.cost_basis * rate[h.id]).quantize(Decimal("0.01"))
+        rows.append(HoldingRow(h, vals[h.id], vals[h.id] - cost, float((h.value - h.cost_basis) / h.cost_basis * 100), float(vals[h.id] / total * 100) if total else 0.0,
+                               move, bool(h.price_date and (today - h.price_date).days > 3), h.currency, h.value, cost))
     return sorted(rows, key=lambda r: -r.value)
 
 
@@ -145,11 +162,12 @@ def concentration_flags(repo, limit: Decimal = CONCENTRATION_LIMIT) -> list[Hold
     return [r for r in table(repo, date.today()) if r.share_pct / 100 > float(limit)]
 
 
-def by_type(repo) -> dict[str, Decimal]:
+def by_type(repo, rates: Optional[Rates] = None) -> dict[str, Decimal]:
+    rates = rates or Rates(repo, None)
     out: dict[str, Decimal] = {}
     for h in repo.find(Holding, status=ACTIVE):
         k = "Crypto" if h.type == HoldingType.CRYPTO else "Stocks and ETFs"
-        out[k] = out.get(k, ZERO) + h.value
+        out[k] = out.get(k, ZERO) + rates.sgd(h.value, h.currency)
     return out
 
 
@@ -167,39 +185,47 @@ def find_holding(repo, text: str) -> Optional[Holding]:
 
 
 def record_buy(repo, now, holding: Holding, *, value: Decimal, mode: str, price: Optional[Decimal] = None,
-               account_id: str = "", on=None) -> Trade:
-    """A purchase, by S$ amount (fractional shares are fine) or by units. It is a transfer into holdings, never an expense.
+               account_id: str = "", on=None, rates: Optional[Rates] = None) -> Trade:
+    """A purchase, by amount (fractional shares are fine) or by units. It is a transfer into holdings, never an expense.
 
-    `mode` is 'amount' or 'units'. The price is per unit in SGD; if you do not give it, the latest fetched price is used and
-    the trade is marked `estimated` so you can correct the units from your broker's figure (`set_trade_units`).
+    `mode` is 'amount' or 'units'. An amount is in the currency of the account it is paid from (the holding's currency if no account).
+    The price is per unit in the holding's currency; if you do not give it, the latest fetched price is used. Paying a USD holding
+    from an SGD account converts at today's rate. Anything estimated is flagged so you can correct the units from your broker.
     """
     on = on or now.date()
+    hcur = holding.currency
+    acct = repo.get(Account, account_id) if account_id else None
+    if account_id and (acct is None or acct.type == AccountType.VOUCHER):
+        raise LedgerError("Pay from one of your accounts.")
+    acur = acct.currency if acct else hcur
     p = price or (holding.price if holding.price and holding.price > 0 else None)
     if p is None:
-        hint = "tell me the units you got" if mode == "amount" else "tell me the price per unit in SGD"
+        hint = "tell me the units you got instead" if mode == "amount" else f"tell me the price per unit in {hcur}"
         raise LedgerError(f"I don't have a price for {holding.symbol} yet, so {hint}. Example: {holding.symbol}, {'0.25, units' if mode == 'amount' else '100, amount'}")
+    cross = Decimal(1)
+    if acur != hcur:                                          # one holding-currency unit is worth `cross` account-currency units
+        cross = (rates or Rates(repo, None, on)).cross(hcur, acur, strict=True)
     if mode == "amount":
-        amount = Decimal(value).quantize(Decimal("0.01"))
-        units = (amount / p).quantize(UNIT)
+        acct_amt = Decimal(value).quantize(Decimal("0.01"))
+        native = (acct_amt / cross).quantize(Decimal("0.01"))
+        units = (native / p).quantize(UNIT)
     elif mode == "units":
         units = Decimal(value).quantize(UNIT)
-        amount = (units * p).quantize(Decimal("0.01"))
+        native = (units * p).quantize(Decimal("0.01"))
+        acct_amt = (native * cross).quantize(Decimal("0.01"))
     else:
         raise LedgerError("Say whether the value is an amount or units.")
-    if units <= 0 or amount <= 0:
+    if units <= 0 or native <= 0:
         raise LedgerError("That works out to nothing. Check the value.")
-    if account_id:
-        a = repo.get(Account, account_id)
-        if a is None or a.type == AccountType.VOUCHER:
-            raise LedgerError("Pay from one of your accounts.")
     h = repo.get(Holding, holding.id)
     h.units += units
-    h.cost_basis += amount
+    h.cost_basis += native
     if not h.price:
         h.price, h.price_date = p, on
     repo.update(h)
-    t = repo.add(Trade(id=new_id("tr"), holding_id=h.id, date=on, kind="buy", units=units, price=p, amount=amount, account_id=account_id, estimated=price is None))
-    audit(repo, now, "buy", "trades", t.id, f"{h.symbol} {units} for {amount}")
+    t = repo.add(Trade(id=new_id("tr"), holding_id=h.id, date=on, kind="buy", units=units, price=p, amount=native, account_id=account_id,
+                       estimated=price is None or acur != hcur, currency=hcur, account_amount=acct_amt if acur != hcur else ZERO))
+    audit(repo, now, "buy", "trades", t.id, f"{h.symbol} {units} for {native} {hcur}")
     return t
 
 
@@ -275,10 +301,10 @@ def snooze_plan(repo, plan_id: str, today, days: int = 3) -> InvestmentPlan:
     return p
 
 
-def log_plan_buy(repo, now, plan_id: str) -> Trade:
+def log_plan_buy(repo, now, plan_id: str, rates: Optional[Rates] = None) -> Trade:
     p = repo.get(InvestmentPlan, plan_id)
     h = repo.get(Holding, p.holding_id)
-    return record_buy(repo, now, h, value=p.amount, mode="amount", account_id=p.paid_from, on=now.date())
+    return record_buy(repo, now, h, value=p.amount, mode="amount", account_id=p.paid_from, on=now.date(), rates=rates)
 
 
 def refresh_one(repo, provider, holding: Holding, today, fx=None) -> bool:
@@ -287,10 +313,7 @@ def refresh_one(repo, provider, holding: Holding, today, fx=None) -> bool:
         return False
     try:
         price, cur = provider.price(holding, today)
-        if cur != "SGD":
-            if fx is None:
-                return False
-            price = price * fx.rate(cur, "SGD", today)
+        price = _into(price, cur, holding.currency, fx, today)
         h = repo.get(Holding, holding.id)
         h.price, h.price_date = price.quantize(Decimal("0.0001")), today
         repo.update(h)

@@ -32,6 +32,11 @@ class Base:
     def save_settings(self, s: Settings) -> None:
         self.repo.update(s)
 
+    def rates(self, on=None):
+        """Exchange rates to SGD (fetched when needed, remembered, with the last known rate as a fallback)."""
+        from ..core.fxrates import Rates
+        return Rates(self.repo, self.fx, on or self.today())
+
     def now(self) -> datetime:
         return self.clock.now()
 

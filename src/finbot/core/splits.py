@@ -47,6 +47,8 @@ def settle(repo, now: datetime, person_id: str, amount: Decimal, account_id: str
     """Apply a repayment to the oldest debts first. Overpayment becomes a credit (needs confirm)."""
     if amount <= 0:
         raise LedgerError("The amount must be more than 0.")
+    from .ledger import require_sgd
+    require_sgd(repo, account_id)
     owed = balance(repo, person_id) if balance(repo, person_id) > 0 else ZERO
     if amount > owed and not confirm_credit:
         raise NeedsCreditConfirmation(owed=owed, excess=amount - owed)

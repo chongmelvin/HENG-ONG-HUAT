@@ -140,9 +140,9 @@ def net_worth(d: MonthlyData):
         ex = []
         for i, r in enumerate(inv, start=1):
             h = r.holding
-            rows.append([h.name + (" *" if r.stale else ""), h.type.value.upper() if h.type.value == "etf" else h.type.value.title(), money(h.cost_basis, 0), money(r.value, 0),
+            rows.append([h.name + (" *" if r.stale else ""), h.type.value.upper() if h.type.value == "etf" else h.type.value.title(), money(r.cost, 0), money(r.value, 0),
                          money(r.gain, 0, sign=True), f"{r.return_pct:+.1f}%", money(r.month_move, 0, sign=True)])
-            tc += h.cost_basis; tv += r.value; tm += r.month_move
+            tc += r.cost; tv += r.value; tm += r.month_move
             ex.append(("TEXTCOLOR", (4, i), (5, i), GREEN if r.gain >= 0 else RED))
         rows.append(["Total", "", money(tc, 0), money(tv, 0), money(tv - tc, 0, sign=True), f"{pct(tv - tc, tc):+.1f}%", money(tm, 0, sign=True)])
         n = len(rows)
@@ -161,6 +161,8 @@ def net_worth(d: MonthlyData):
         br = nw.bridge
         steps = [(f"{nw.prev.date:%-d %b}", float(br.opening), "total"), ("Income", float(br.income), "delta"), ("Net spend", -float(br.net_spend), "delta"),
                  ("Money owed\nto you", float(br.owed_created), "delta"), ("Market\ngains", float(br.market), "delta")]
+        if br.fx:
+            steps.append(("Currency\nmoves", float(br.fx), "delta"))
         if br.adjustments:
             steps.append(("Adjust-\nments", float(br.adjustments), "delta"))
         steps.append((f"{nw.snap.date:%-d %b}", float(br.closing), "total"))
@@ -172,7 +174,7 @@ def net_worth(d: MonthlyData):
     n = len(rows)
     st += [Paragraph("Fixed assets", h2), table(rows, [70 * mm, 36 * mm, 36 * mm, 38 * mm], align_right_cols=(1, 2, 3), extra=[("FONT", (0, n - 1), (-1, n - 1), F_BOLD, 8)])]
     if nw.recon is not None and not nw.recon.first:
-        rows = [["Account", "Expected", "You entered", "Gap"]] + [[r.account.name, money(r.expected), money(r.entered), money(r.gap, sign=True)] for r in nw.recon.rows]
+        rows = [["Account", "Expected", "You entered", "Gap"]] + [[r.account.name + (f" ({r.account.currency}, in SGD)" if r.account.currency != "SGD" else ""), money(r.expected * r.rate), money(r.entered * r.rate), money(r.gap_sgd, sign=True)] for r in nw.recon.rows]
         rows.append(["Total", "", "", money(nw.recon.gap, sign=True)])
         n = len(rows)
         st += [Paragraph("Reconciliation of fixed accounts", h2),

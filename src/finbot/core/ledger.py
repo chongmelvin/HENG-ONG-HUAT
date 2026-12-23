@@ -123,6 +123,14 @@ def plan_topups(repo, settings: Settings, payments: list[Payment], on: date) -> 
     return out
 
 
+def require_sgd(repo, account_id: str) -> None:
+    """Spending, income and repayments use SGD accounts; foreign-currency accounts (brokerage cash) are moved with /transfer."""
+    a = repo.get(Account, account_id) if account_id else None
+    if a is not None and a.currency != "SGD":
+        raise LedgerError(f"{a.name} holds {a.currency}. Spending, income and repayments use SGD accounts; move money with /transfer, "
+                          f"for example: /transfer 1000, DBS Bank, {a.name}, 740 (1000 SGD sent, 740 {a.currency} received).")
+
+
 def compute_shares(inp: ExpenseInput) -> tuple[Decimal, dict[str, Decimal]]:
     """Return (my_share, {person_id: their_share})."""
     total = inp.amount
@@ -155,6 +163,8 @@ def create_expense(repo, settings: Settings, inp: ExpenseInput, now: datetime) -
     if sum((p.amount for p in inp.payments), ZERO) != inp.amount:
         raise LedgerError("Payments must add up to the total amount.")
     mine, others = compute_shares(inp)
+    for p in inp.payments:
+        require_sgd(repo, p.account_id)
     today = now.date()
     exp = Expense(
         id=new_id("ex"), amount=inp.amount, category_id=inp.category_id, bucket=inp.bucket,
@@ -206,6 +216,7 @@ def create_income(repo, now: datetime, *, amount: Decimal, source: str, account_
                   gross=None, bonus=None, deductions=None, recurring=False, note="") -> Income:
     if amount <= 0:
         raise LedgerError("The amount must be more than 0.")
+    require_sgd(repo, account_id)
     inc = Income(id=new_id("in"), amount=amount, source=source, account_id=account_id, date=on,
                  recurring=recurring, gross=gross, bonus=bonus, deductions=deductions, note=note)
     repo.add(inc)
@@ -221,12 +232,20 @@ def check_payslip(gross: Optional[Decimal], deductions: Optional[Decimal], net: 
     return implied if implied != net else None
 
 
-def create_transfer(repo, now: datetime, *, from_account: str, to_account: str, amount: Decimal, on: date, note="") -> Transfer:
+def create_transfer(repo, now: datetime, *, from_account: str, to_account: str, amount: Decimal, on: date, note="", to_amount: Optional[Decimal] = None) -> Transfer:
+    """Between accounts of different currencies say what arrives: `amount` leaves the first account, `to_amount` reaches the second."""
     if amount <= 0:
         raise LedgerError("The amount must be more than 0.")
     if from_account == to_account:
         raise LedgerError("Pick two different accounts.")
-    t = Transfer(id=new_id("tr"), from_account=from_account, to_account=to_account, amount=amount, date=on, note=note)
+    a, b = repo.get(Account, from_account), repo.get(Account, to_account)
+    if a and b and a.currency != b.currency:
+        if not to_amount or to_amount <= 0:
+            raise LedgerError(f"{a.name} holds {a.currency} and {b.name} holds {b.currency}. Say how much arrives, for example: "
+                              f"/transfer {amount}, {a.name}, {b.name}, <amount in {b.currency}>")
+    else:
+        to_amount = None
+    t = Transfer(id=new_id("tr"), from_account=from_account, to_account=to_account, amount=amount, date=on, note=note, to_amount=to_amount)
     repo.add(t)
     audit(repo, now, "create", "transfers", t.id, f"{amount}")
     return t
@@ -245,6 +264,7 @@ def create_refund(repo, now: datetime, *, amount: Decimal, account_id: str, on: 
         if amount + already > exp.amount:
             raise LedgerError(f"The refund can't be more than the {exp.amount} expense.")
         category_id = category_id or exp.category_id
+    require_sgd(repo, account_id)
     r = Refund(id=new_id("rf"), amount=amount, account_id=account_id, date=on,
                expense_id=expense_id, category_id=category_id, note=note)
     repo.add(r)

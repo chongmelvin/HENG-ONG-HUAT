@@ -172,6 +172,7 @@ class Transfer:
     note: str = ""
     status: str = ACTIVE
     expense_id: str = ""                 # set for an automatic top-up made for one expense (removed with it)
+    to_amount: Optional[Decimal] = None  # what arrives, when the two accounts hold different currencies
 
 
 @entity("adjustments")
@@ -363,6 +364,7 @@ class Snapshot:
     net_worth: Decimal = ZERO
     gap: Decimal = ZERO
     written_off: Decimal = ZERO
+    rates: dict = field(default_factory=dict)   # exchange rates to SGD used for this snapshot (non-SGD currencies only)
 
 
 @entity("savings_buckets")
@@ -397,10 +399,18 @@ class Holding:
     price_date: Optional[date] = None
     price_source: str = "auto"
     status: str = ACTIVE
+    currency: str = "SGD"                # the currency the holding trades in: price and cost basis are in it
 
     @property
     def value(self) -> Decimal:
         return (self.units * self.price).quantize(Decimal("0.01"))
+
+
+@entity("fx_rates")
+class FxRate:
+    id: str                              # the currency code, e.g. USD
+    rate: Decimal                        # 1 unit of the currency in SGD
+    date: date
 
 
 @entity("trades")
@@ -416,6 +426,8 @@ class Trade:
     fees: Decimal = ZERO
     estimated: bool = False              # units or price were estimated from the latest price
     note: str = ""
+    currency: str = "SGD"                # the holding's currency: `amount` and `price` are in it
+    account_amount: Decimal = ZERO       # what left the paying account, if that account holds another currency (0 = same as amount)
 
 
 @entity("invest_plans")
@@ -584,7 +596,7 @@ class Processed:
 ALL_ENTITIES = [
     Category, BudgetLimit, Account, Person, Settings, Expense, Income, Transfer, Adjustment, Refund,
     Receivable, Settlement, Claim, Bill, Card, Insurance, Voucher, VoucherUsage, Item, Snapshot,
-    SavingsBucket, Allocation, Holding, Trade, InvestmentPlan, PricePoint, Trip, RewardProgram, RewardBalance, RewardEvent,
+    SavingsBucket, Allocation, Holding, FxRate, Trade, InvestmentPlan, PricePoint, Trip, RewardProgram, RewardBalance, RewardEvent,
     CardRule, MerchantMap, Subscription, Loan, AnnualItem, Pending, SetupState, ReviewSession,
     AuditEntry, Processed,
 ]

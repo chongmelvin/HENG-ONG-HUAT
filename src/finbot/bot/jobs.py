@@ -38,7 +38,8 @@ def run_daily(engine, now: datetime | None = None) -> list[Reply]:
             continue
         last = f" Last amount: {fmt(bill.last_amount or bill.amount)}." if (bill.last_amount or bill.amount) else ""
         cpf = f" Another {fmt(bill.memo_cpf)} comes out of CPF." if bill.memo_cpf else ""
-        out.append(Reply(f"{b.pre(light)}{engine.msg.say('bill')} {bill.name} is due {fdate_dow(due)} ({when}).{last}{cpf}",
+        tr = " Paying a card is recorded as a transfer, never spending." if bill.is_transfer else ""
+        out.append(Reply(f"{b.pre(light)}{engine.msg.say('bill')} {bill.name} is due {fdate_dow(due)} ({when}).{last}{cpf}{tr}",
                          [[Button("Paid", f"x:billpaid:{bill.id}"), Button("Snooze", f"x:billsnooze:{bill.id}"), Button("Skip", f"x:billskip:{bill.id}")]]))
     # monthly investment plans: daily from the plan day until you log the buy, skip the month, or the month ends
     for plan, h in investments.plans_due(repo, today):

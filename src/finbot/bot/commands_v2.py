@@ -10,7 +10,8 @@ from ..core.ledger import LedgerError, NetIndex, active_expenses
 from ..core.lookup import norm
 from ..domain.enums import ACTIVE, AccountType, HoldingType
 from ..domain.models import Card, Holding, Loan, RewardBalance, RewardProgram, Trip
-from ..domain.money import D, ZERO, fmt
+from ..domain.money import D, ZERO, fmt, fmt_money
+from ..parsing.currency import norm_currency
 from ..parsing.dates import MONTHS
 from ..parsing.expense import CURRENCIES
 from ..parsing.fields import ParseError, fdate
@@ -87,8 +88,9 @@ class CommandsV2:
                 return [Reply("Expected: " + T["holding"].expected + "\nExample: /invest add " + T["holding"].example)]
             if "," in tail:
                 f = T["holding"].parse(tail, self.today())
-                h = investments.add_holding(self.repo, self.now(), name=f["name"], symbol=f["symbol"], type=HoldingType(f["type"]), units=f["units"], cost_basis=f["cost"], platform=f["platform"] or "")
-                return [Reply(f"✅ Added {h.name}: {f['units']} units, cost {fmt(h.cost_basis)}. Prices are fetched automatically.")]
+                h = investments.add_holding(self.repo, self.now(), name=f["name"], symbol=f["symbol"], type=HoldingType(f["type"]), units=f["units"], cost_basis=f["cost"],
+                                            platform=f["platform"] or "", currency=norm_currency(f["currency"]))
+                return [Reply(f"✅ Added {h.name}: {f['units']} units, cost {fmt_money(h.cost_basis, h.currency)}, priced in {h.currency}. Prices are fetched automatically.")]
             if len(toks) < 6:
                 return [Reply("Expected: " + T["holding"].expected + "\nExample: /invest add " + T["holding"].example)]
             try:
@@ -122,7 +124,8 @@ class CommandsV2:
         if not rows:
             return out + [Reply("No holdings yet.\nExpected: " + T["holding"].expected + "\nExample: /invest add " + T["holding"].example)]
         tot = sum((r.value for r in rows), ZERO)
-        lines = [f"Investments {fmt(tot, 0)}:"] + [f"{r.holding.name}{' *' if r.stale else ''}: {fmt(r.value, 0)} ({r.return_pct:+.1f}%, {r.share_pct:.0f}% of total)" for r in rows]
+        lines = [f"Investments {fmt(tot, 0)}:"] + [f"{r.holding.name}{' *' if r.stale else ''}: " + (f"{fmt_money(r.native_value, r.currency, 0)} = " if r.currency != "SGD" else "")
+                                                    + f"{fmt(r.value, 0)} ({r.return_pct:+.1f}%, {r.share_pct:.0f}% of total)" for r in rows]
         big = [r for r in rows if r.share_pct > 30]
         if big:
             lines.append(f"⚠️ {big[0].holding.name} is {big[0].share_pct:.0f}% of your investments (flag above 30%).")
@@ -140,8 +143,10 @@ class CommandsV2:
         acct = find_account(self.repo, f["paid_from"]) if f["paid_from"] else None
         if f["paid_from"] and not acct:
             return [Reply(f"I don't know the account {f['paid_from']}. Use one of your accounts, or leave it blank.")]
-        if acct is None:                                       # default: the platform's cash account, else the last account you paid from
-            acct = next((a for a in self.repo.all(Account) if a.type == AccountType.BROKERAGE and h.platform and a.name.lower() == h.platform.lower()), None)
+        if acct is None:                                       # default: the platform's cash in the holding's currency, else any cash there, else the last account used
+            plat = (h.platform or "").lower()
+            cash = [a for a in self.repo.all(Account) if a.type == AccountType.BROKERAGE and plat and a.name.lower().startswith(plat) and a.status == ACTIVE]
+            acct = next((a for a in cash if a.currency == h.currency), None) or next((a for a in cash if a.currency == "SGD"), None)
             if acct is None:
                 lb = investments.last_buy(self.repo, h.id)
                 acct = self.repo.get(Account, lb.account_id) if lb and lb.account_id else None
@@ -153,17 +158,20 @@ class CommandsV2:
             if self.prices is not None and h.price_date:
                 note = f" (I couldn't fetch a fresh price, so I used the last one from {fdate(h.price_date)})"
         h = self.repo.get(Holding, h.id)
-        t = investments.record_buy(self.repo, self.now(), h, value=f["value"], mode=f["mode"], price=f["price"], account_id=acct.id if acct else "", on=on)
+        t = investments.record_buy(self.repo, self.now(), h, value=f["value"], mode=f["mode"], price=f["price"], account_id=acct.id if acct else "", on=on, rates=self.rates(on))
         return [self._buy_reply(t, h, acct, note)]
 
     def _buy_reply(self, t: Trade, h: Holding, acct, note: str = "") -> Reply:
         h = self.repo.get(Holding, h.id)
-        src = f", paid from {acct.name}" if acct else ", no account set so no balance changed"
-        head = f"✅ Bought {t.units.normalize():f} {h.symbol} for {fmt(t.amount)}{src}. You now hold {h.units.normalize():f} units (cost {fmt(h.cost_basis)})."
+        cross = bool(acct) and acct.currency != t.currency
+        src = (f", paid {fmt_money(t.account_amount, acct.currency)} from {acct.name}" if cross else f", paid from {acct.name}") if acct else ", no account set so no balance changed"
+        head = (f"✅ Bought {t.units.normalize():f} {h.symbol} for {fmt_money(t.amount, t.currency)}{src}. "
+                f"You now hold {h.units.normalize():f} units (cost {fmt_money(h.cost_basis, h.currency)}).")
         est = ""
         btns = []
         if t.estimated:
-            est = f"\nUnits are estimated at {fmt(t.price)} each{note}. If your broker shows different units, tap Adjust units."
+            how = f"converted at today's rate ({t.currency} 1 = {acct.currency} {t.account_amount / t.amount:.4f}); " if cross else ""
+            est = f"\nUnits are estimated at {fmt_money(t.price, t.currency)} each{note}; {how}if your broker shows different units, tap Adjust units."
             btns = [[Button("Adjust units", f"x:tradeunits:{t.id}")]]
         return Reply(head + est + "\nA purchase is a transfer into investments, not spending.", btns)
 

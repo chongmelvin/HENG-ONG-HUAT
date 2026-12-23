@@ -15,7 +15,7 @@ from ..core.ledger import LedgerError, NetIndex, active_expenses, create_transfe
 from ..core.lookup import find_account, norm
 from ..domain.enums import ACTIVE, AccountType, Bucket
 from ..domain.models import Account, Claim, ClaimStatus, Expense, Item, Pending, ReviewSession, SavingsBucket, Voucher
-from ..domain.money import D, ZERO, fmt
+from ..domain.money import D, ZERO, fmt, fmt_money
 from ..parsing.dates import MONTHS
 from ..parsing.fields import ParseError, fdate, fdate_dow, parse_month_year
 from ..templates import T
@@ -39,7 +39,7 @@ class CommandsV15:
         for a in self.repo.all(Account):
             if a.status == ACTIVE and a.type != AccountType.VOUCHER:
                 link = f", tops up from {self.acct_name(a.topup_from)}" + (f" ({fmt(a.topup_amount)} at a time)" if a.topup_amount else "") if a.topup_from else ""
-                lines.append(f"{a.name} ({a.type.value}): {fmt(bal.get(a.id, ZERO))}{link}")
+                lines.append(f"{a.name} ({a.type.value}): {fmt_money(bal.get(a.id, ZERO), a.currency)}{link}")
         return [Reply("\n".join(lines) or "No accounts yet.", sensitive=True)]
 
     def cmd_transfer(self, args: str) -> list[Reply]:
@@ -51,8 +51,9 @@ class CommandsV15:
             for acct, txt in ((a1, f["from_"]), (a2, f["to"])):
                 if acct is None:
                     return [Reply(f"I don't know the account {txt}.")]
-            create_transfer(self.repo, self.now(), from_account=a1.id, to_account=a2.id, amount=f["amount"], on=self.today())
-            return [Reply(f"✅ Transferred {fmt(f['amount'])} from {a1.name} to {a2.name}. A transfer is not an expense or income.")]
+            create_transfer(self.repo, self.now(), from_account=a1.id, to_account=a2.id, amount=f["amount"], on=self.today(), to_amount=f["received"])
+            got = f" ({fmt_money(f['received'], a2.currency)} received)" if a1.currency != a2.currency else ""
+            return [Reply(f"✅ Transferred {fmt_money(f['amount'], a1.currency)} from {a1.name} to {a2.name}{got}. A transfer is not an expense or income.")]
         toks = args.split()
         if len(toks) < 3:
             return [Reply("Expected: Amount, From, To\nExample: 200, DBS Bank, Cash")]
@@ -99,7 +100,7 @@ class CommandsV15:
         if a.type == AccountType.BROKERAGE:
             label = f"Step {d['i'] + 1}/{len(d['queue'])}: the uninvested cash only at {a.name}, not your portfolio total (your holdings are valued automatically)?"
         else:
-            label = f"Step {d['i'] + 1}/{len(d['queue'])}: balance of {a.name}" + (" (owed, enter as a negative number)" if a.is_liability else "") + "?"
+            label = f"Step {d['i'] + 1}/{len(d['queue'])}: balance of {a.name}" + (f" in {a.currency}" if a.currency != "SGD" else "") + (" (owed, enter as a negative number)" if a.is_liability else "") + "?"
         btn = [] if first or exp is None else [[Button(f"Same as expected ({fmt(exp)})", self.cb(p, "same", str(exp)))]]
         return Reply(label, btn)
 
@@ -131,14 +132,18 @@ class CommandsV15:
         s = self.settings()
         entered = {k: D(v) for k, v in d["entered"].items()}
         b = self.badge()
-        recon = networth.reconcile(self.repo, s, entered, self.today())
+        rates = self.rates()
+        recon = networth.reconcile(self.repo, s, entered, self.today(), rates)
         if not recon.first and recon.gap != 0 and not write_off:
-            movers = ", ".join(f"{m.account.name} {fmt(m.gap, sign=True)}" for m in recon.movers[:3])
+            movers = ", ".join(f"{m.account.name} {fmt_money(m.gap, m.account.currency, sign=True)}" for m in recon.movers[:3])
             p = self.pend("snapshot", d)
-            return [Reply(f"{b.pre(ind.RED)}Fixed assets: expected {fmt(sum((r.expected for r in recon.rows), ZERO))}, you entered {fmt(sum((r.entered for r in recon.rows), ZERO))}. Gap: {fmt(recon.gap)}.\n"
+            return [Reply(f"{b.pre(ind.RED)}Fixed assets: expected {fmt(sum((r.expected * r.rate for r in recon.rows), ZERO))}, you entered {fmt(sum((r.entered * r.rate for r in recon.rows), ZERO))} (in SGD). Gap: {fmt(recon.gap)}.\n"
                           f"Biggest movers: {movers}.\nAdd any missing expense, income or transfer, then run /snapshot again, or write off what remains.",
                           [[Button("Write off the gap", self.cb(p, "writeoff")), Button("I'll keep looking", self.cb(p, "cancel"))]], sensitive=True)]
-        snap, recon = networth.take_snapshot(self.repo, s, self.now(), entered, write_off=write_off)
+        try:
+            snap, recon = networth.take_snapshot(self.repo, s, self.now(), entered, write_off=write_off, rates=rates)
+        except LedgerError as e:
+            return [Reply(f"{e}\nNothing was saved. Run /snapshot again.", sensitive=True)]
         prev = networth.previous_snapshot(self.repo, snap.date)
         if recon.first:
             return [Reply(f"✅ Starting balances saved. Net worth {fmt(snap.net_worth, 0)}. Reconciliation starts with your next snapshot.", sensitive=True)]

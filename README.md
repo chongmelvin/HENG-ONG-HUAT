@@ -38,7 +38,10 @@ The sample chats and test cases from the PRD: [docs/sample-flows-and-test-cases.
 - **Linked top-up**: `/topup PayLah, DBS Bank, 50` (or `PayLah, ewallet, 85, DBS Bank, 50` in setup). If spending would take PayLah below zero, the bot first records a transfer from DBS Bank, in steps of S$50 (blank = the exact shortfall). A top-up is a transfer, never spending, and is removed with its entry.
 - **Typing a new name creates it**: while a question is open (category, account, people, place) a typed reply is the answer, and a new name is simply created. A name one typo away from an existing one is asked about first. `/cancel` drops a question; questions expire after 15 minutes.
 
-Setup is 15 steps: Basics, Security, Access check, Categories, Budgets, Accounts (with balances), Income, Bills, People, Places, Credit cards (with the balance owed), Insurance, Vouchers, Investments, Finish. Finish saves your starting balances as your first snapshot, so `/snapshot` is only needed from month-end.
+Setup is 15 steps: Basics, Security, Access check, Categories, Budgets, Accounts (with balances), Credit cards (with the balance owed and the account you pay the bill from), Income, Bills, People, Places, Insurance, Vouchers, Investments, Finish. Finish saves your starting balances as your first snapshot, so `/snapshot` is only needed from month-end.
+
+- **Paying a credit card bill is a transfer, never spending**: the card step creates the payment reminder; tapping Paid moves money from your bank to the card, so purchases are counted once (when you logged them).
+- **Currencies**: brokerage cash can be held per currency (`Tiger, 500, USD` makes `Tiger USD`); a holding trades in its own currency (`…, 1800, Tiger, USD`); buying a USD stock uses USD buying power, or converts from an SGD account at the day's rate. Balances are entered and reconciled in each account's own currency, so exchange-rate moves never create a gap; net worth converts at rates stored with each snapshot. Spending, income and repayments stay in SGD. Not tracked: foreign-currency bank accounts for spending, FX gain split out of share returns (gains are in the holding's currency), foreign-currency fees.
 
 ## How the tricky rules are implemented
 

@@ -17,7 +17,8 @@ from ..core.ledger import LedgerError
 from ..core.lookup import find_account, find_category, norm
 from ..domain.enums import ACTIVE, AccountType, AssetGroup, Bucket, HoldingType, Relationship, RewardType
 from ..domain.models import Account, Card, Category, Holding, Pending, SetupState
-from ..domain.money import D, fmt
+from ..domain.money import D, fmt, fmt_money
+from ..parsing.currency import norm_currency
 from ..parsing.fields import ParseError, fdate
 from ..releases import ENABLED
 from ..seed import DEFAULT_CATEGORIES, DEFAULT_TAGS, apply_default_categories
@@ -29,8 +30,8 @@ from .types import Button, Reply
 MODULES = [
     # key, title, release
     ("basics", "Basics", "v1"), ("security", "Security", "v1"), ("access", "Access check", "v1"), ("categories", "Categories and tags", "v1"),
-    ("budgets", "Budgets", "v1"), ("accounts", "Accounts", "v1"), ("income", "Income", "v1"), ("bills", "Bills and timings", "v1"),
-    ("people", "People", "v1"), ("places", "Places", "v1"), ("cards", "Credit cards", "v1.5"), ("insurance", "Insurance", "v1.5"),
+    ("budgets", "Budgets", "v1"), ("accounts", "Accounts", "v1"), ("cards", "Credit cards", "v1.5"), ("income", "Income", "v1"), ("bills", "Bills and timings", "v1"),
+    ("people", "People", "v1"), ("places", "Places", "v1"), ("insurance", "Insurance", "v1.5"),
     ("vouchers", "Vouchers", "v1.5"), ("investments", "Investments", "v2"), ("finish", "Finish", "v1"),
 ]
 
@@ -339,12 +340,37 @@ class SetupFlow:
         def apply(f):
             acct = find_account(self.repo, f["account"]) if f["account"] else None
             if f["account"] and not acct:
-                raise SetupError(f"I don't know the account {f['account']}.")
+                raise SetupError(f"I don't know the account {f['account']}. Add it in the Accounts or Credit cards step first.")
+            card = self._card_for_bill_name(f["name"])
+            if card is not None:                                  # paying a card's statement is a transfer, never spending
+                if self.repo.find(bills_core.Bill, ref_id=card.account_id, is_transfer=True):
+                    raise SetupError(f"{card.bank} {card.name} already has a payment reminder (created in the Credit cards step). Change it later with /bills.")
+                lead = f["lead"] if f["lead"] is not None else self.settings().default_lead_days
+                bills_core.create_bill(self.repo, self.now(), name=f["name"], due_day=f["day"], amount=f["amount"], variable=True, account_id=acct.id if acct else "",
+                                       lead_days=lead, is_transfer=True, ref_id=card.account_id)
+                return f"{f['name']}: a payment to {card.bank} {card.name} on day {f['day']}, recorded as a transfer (never spending)"
             cat = find_category(self.repo, "Bills")
             bills_core.create_bill(self.repo, self.now(), name=f["name"], due_day=f["day"], amount=f["amount"], variable=f["kind"] == "variable",
                                    account_id=acct.id if acct else "", category_id=cat.id if cat else "", lead_days=f["lead"] if f["lead"] is not None else self.settings().default_lead_days)
             return f"{f['name']} due on day {f['day']}, {f['kind']} amount, reminder {f['lead'] if f['lead'] is not None else self.settings().default_lead_days} days before"
         return self._lines(st, text, "bill", apply)
+
+    def _card_for_bill_name(self, name: str):
+        """The card a bill line is about ("DBS Altitude bill"), or None. A name that merely sounds like a card payment is refused with a hint."""
+        n = norm(name)
+        cards = self.repo.all(Card)
+        hit = [c for c in cards if norm(c.name) in n or norm(f"{c.bank} {c.name}") in n]
+        if hit:
+            return hit[0]
+        if re.search(r"\b(card|credit|visa|mastercard|amex)\b", n):
+            by_bank = [c for c in cards if norm(c.bank) in n]
+            if len(by_bank) == 1:
+                return by_bank[0]
+            if by_bank:
+                raise SetupError(f"Which card? Name it like \"{by_bank[0].bank} {by_bank[0].name} bill\".")
+            raise SetupError("That looks like a credit card payment. Set the card up in the Credit cards step: its payment reminder is created there and recorded as a transfer, never spending. "
+                             "(If it is a different bill, leave the word card out of its name.)")
+        return None
 
     def _setup_people(self, st, text):
         if text is None:
@@ -378,13 +404,19 @@ class SetupFlow:
             name = f"{f['bank']} {f['name']}"
             if find_account(self.repo, name):
                 raise SetupError(f"{name} already exists.")
+            pay = find_account(self.repo, f["pay_from"]) if f["pay_from"] else None
+            if f["pay_from"] and (pay is None or pay.type == AccountType.CREDIT_CARD):
+                raise SetupError(f"I don't know the account {f['pay_from']} to pay the bill from. Add it in the Accounts step first.")
             first = not [a for a in self.repo.all(Account) if a.type == AccountType.CREDIT_CARD]
             acct = self.repo.add(Account(id=new_id("ac"), name=name, type=AccountType.CREDIT_CARD, opening_balance=-(f["owed"] or Decimal("0.00")),
                                          aliases=(["cc", "card"] if first else []) + [name.lower().replace(" ", "")]))
             self.repo.add(Card(id=new_id("cd"), account_id=acct.id, bank=f["bank"], name=f["name"], last4=f["last4"], statement_day=f["statement_day"], due_day=f["due_day"],
                                limit=f["limit"] or Decimal("0"), annual_fee=f["annual_fee"] or Decimal("0"), fee_month=f["fee_month"] or 0,
                                reward_type=RewardType(f["reward"] or "miles")))
-            return f"{name} ending {f['last4']}, owed {fmt(f['owed'] or Decimal('0'))}"
+            bills_core.create_bill(self.repo, self.now(), name=f"{name} bill", due_day=f["due_day"], amount=f["owed"] or Decimal("0"), variable=True,
+                                   account_id=pay.id if pay else "", lead_days=self.settings().default_lead_days, is_transfer=True, ref_id=acct.id)
+            return (f"{name} ending {f['last4']}, owed {fmt(f['owed'] or Decimal('0'))}. Payment reminder on day {f['due_day']}"
+                    + (f" from {pay.name}" if pay else "") + ", recorded as a transfer (never spending)")
         return self._lines(st, text, "card", apply)
 
     def _setup_insurance(self, st, text):
@@ -431,17 +463,21 @@ class SetupFlow:
             raise SetupError("Tap one of the buttons: Brokerage cash, Holdings, Monthly plans or Done.")
         if st.step == 1:
             def apply(f):
-                if find_account(self.repo, f["platform"]):
-                    raise SetupError(f"{f['platform']} already exists.")
-                self.repo.add(Account(id=new_id("ac"), name=f["platform"], type=AccountType.BROKERAGE, opening_balance=f["cash"], asset_group=AssetGroup.FIXED, aliases=[f["platform"].lower().replace(" ", "")]))
-                return f"{f['platform']} cash {fmt(f['cash'])}"
+                cur = norm_currency(f["currency"])
+                name = f["platform"] if cur == "SGD" else f"{f['platform']} {cur}"
+                if find_account(self.repo, name):
+                    raise SetupError(f"{name} already exists.")
+                aliases = [name.lower().replace(" ", "")] + ([f["platform"].lower()] if cur == "SGD" else [])
+                self.repo.add(Account(id=new_id("ac"), name=name, type=AccountType.BROKERAGE, currency=cur, opening_balance=f["cash"], asset_group=AssetGroup.FIXED, aliases=aliases))
+                return f"{name} cash {fmt_money(f['cash'], cur)}"
             return self._lines(st, text, "broker_cash", apply, "Add more lines, or tap Back to menu.")
         if st.step == 2:
             def apply(f):
                 if investments.find_holding(self.repo, f["symbol"]):
                     raise SetupError(f"{f['symbol']} already exists.")
-                h = investments.add_holding(self.repo, self.now(), name=f["name"], symbol=f["symbol"], type=HoldingType(f["type"]), units=f["units"], cost_basis=f["cost"], platform=f["platform"] or "")
-                return f"{h.name} ({h.symbol}): {f['units']} units, cost {fmt(h.cost_basis)}"
+                h = investments.add_holding(self.repo, self.now(), name=f["name"], symbol=f["symbol"], type=HoldingType(f["type"]), units=f["units"], cost_basis=f["cost"],
+                                            platform=f["platform"] or "", currency=norm_currency(f["currency"]))
+                return f"{h.name} ({h.symbol}): {f['units']} units, cost {fmt_money(h.cost_basis, h.currency)}"
             return self._lines(st, text, "holding", apply, "Add more lines, or tap Back to menu.")
 
         def apply(f):
@@ -466,6 +502,9 @@ class SetupFlow:
             if self.prices and self.repo.find(Holding, status=ACTIVE):
                 investments.refresh_prices(self.repo, self.prices, self.today(), self.fx)
             entered = {a.id: a.opening_balance for a in networth.fixed_accounts(self.repo)}
-            snap, _ = networth.take_snapshot(self.repo, s, self.now(), entered)
-            note = f" Your starting balances are saved as your first snapshot: net worth {fmt(snap.net_worth, 0)}."
+            try:
+                snap, _ = networth.take_snapshot(self.repo, s, self.now(), entered, rates=self.rates())
+                note = f" Your starting balances are saved as your first snapshot: net worth {fmt(snap.net_worth, 0)}."
+            except LedgerError as e:
+                note = f" I couldn't save your starting snapshot yet ({e}) Run /snapshot when it is ready."
         return self._finish_module(st, "All set." + note)

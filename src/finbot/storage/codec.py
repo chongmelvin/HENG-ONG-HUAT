@@ -92,9 +92,9 @@ def decode_cell(tp, s: str) -> Any:
             return None
         if inner is str:
             return ""
-        if get_origin(inner) is list:
+        if get_origin(inner) is list or inner is list:
             return []
-        if get_origin(inner) is dict:
+        if get_origin(inner) is dict or inner is dict:
             return {}
         if inner is Decimal:
             return Decimal("0.00")
@@ -105,7 +105,7 @@ def decode_cell(tp, s: str) -> Any:
         raise ValueError("empty cell for required field")
     tp = inner
     origin = get_origin(tp)
-    if origin in (list, dict) or dataclasses.is_dataclass(tp):
+    if origin in (list, dict) or tp in (list, dict) or dataclasses.is_dataclass(tp):      # bare `dict`/`list` annotations too
         return _from_json(tp, json.loads(s))
     if tp is bool:
         return str(s).strip().upper() in ("TRUE", "1", "YES")

@@ -36,3 +36,15 @@ def test_memory_repo_crud():
     rec.settled = Decimal("10.00")
     r.update(rec)
     assert r.find(Receivable, person_id="p")[0].outstanding == Decimal("16.66")
+
+
+def test_bare_dict_fields_round_trip_through_the_sheet_codec():
+    """SetupState.answers and Snapshot.rates are plain `dict` fields; they must decode as dicts, not strings."""
+    from finbot.domain.models import SetupState
+    st = SetupState(module="accounts", step=1, answers={"links": [["a1", "DBS Bank", "50"]], "n": 2})
+    back = from_row(SetupState, to_row(st))
+    assert back.answers == {"links": [["a1", "DBS Bank", "50"]], "n": 2}
+    snap = from_row(Snapshot, ["s1", "2026-10-31", "[]", "", "", "", "", "", ""])          # an older row without the rates column
+    assert snap.rates == {}
+    s2 = from_row(Snapshot, to_row(Snapshot(id="s2", date=date(2026, 10, 31), balances=[], rates={"USD": "1.35"})))
+    assert s2.rates == {"USD": "1.35"}

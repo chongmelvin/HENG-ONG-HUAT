@@ -43,3 +43,11 @@ def split_equal(total: Decimal, n: int) -> tuple[Decimal, list[Decimal]]:
 
 def split_percent(total: Decimal, percents: list[Decimal]) -> list[Decimal]:
     return [(total * p / 100).quantize(CENT, rounding=ROUND_DOWN) for p in percents]
+
+
+def fmt_money(amount: Decimal, currency: str = "SGD", dec: int = 2, sign: bool = False) -> str:
+    """S$1,234.50 for SGD, USD 1,234.50 for anything else."""
+    if currency == "SGD":
+        return fmt(amount, dec, sign)
+    a = abs(amount).quantize(Decimal(1).scaleb(-dec), rounding=ROUND_HALF_UP)
+    return ("-" if amount < 0 else ("+" if sign and amount > 0 else "")) + f"{currency} {a:,.{dec}f}"

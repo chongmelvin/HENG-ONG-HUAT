@@ -77,8 +77,9 @@ _t("topup", "Linked top-up", [F("account", "Account"), F("source", "Top up from"
    "/topup off PayLah removes the link.")
 _t("card", "Credit card", [F("bank", "Bank"), F("name", "Card"), F("last4", "Last 4", "digits4"), F("statement_day", "Statement day", "day"), F("due_day", "Due day", "day"),
                            F("limit", "Limit", "amount0", False), F("annual_fee", "Annual fee", "amount0", False), F("fee_month", "Fee month", "month", False),
-                           F("reward", "Rewards", "choice", False, REWARD), F("owed", "Owed", "amount0", False)],
-   ["DBS, Altitude, 4444, 15, 22, 5000, 192, Mar, miles, 907"], "Owed = what you owe on the card today. Never send the full card number.")
+                           F("reward", "Rewards", "choice", False, REWARD), F("owed", "Owed", "amount0", False), F("pay_from", "Pay from", required=False)],
+   ["DBS, Altitude, 4444, 15, 22, 5000, 192, Mar, miles, 907, DBS Bank"],
+   "Owed = what you owe on the card today. Pay from = the account you pay the card bill from; the card's payment reminder is created for you and is recorded as a transfer, never spending. Never send the full card number.")
 _t("income_setup", "Regular income", [F("name", "Name"), F("amount", "Amount", "amount"), F("day", "Pay day", "day"), F("account", "Account")],
    ["Salary, 3620, 25, DBS Bank"])
 _t("bill", "Bill", [F("name", "Name"), F("day", "Due day", "day"), F("amount", "Amount", "amount"), F("kind", "Fixed or variable", "choice", True, FIXED_VAR),
@@ -94,13 +95,16 @@ _t("voucher", "Voucher", [F("name", "Name"), F("amount", "Current amount", "amou
    ["CDC Jan 26 batch 1, 92, 31 Dec 26, https://example.com/a https://example.com/b", "NTUC, 50, 31 Mar 27"],
    "Give each batch its own name. The scheme is read from the start of the name (CDC, NTUC...). Separate several links with spaces.")
 _t("holding", "Investment holding", [F("name", "Name"), F("symbol", "Symbol"), F("type", "Type", "choice", True, HOLDING), F("units", "Units", "qty"),
-                                     F("cost", "Total cost", "amount"), F("platform", "Platform", required=False)],
-   ["Invesco QQQ, QQQ, etf, 3.5, 2100, Tiger", "Bitcoin, bitcoin, crypto, 0.1, 5000, Coinbase"], "Total cost = everything you paid for the units you hold, in SGD.")
-_t("broker_cash", "Brokerage cash", [F("platform", "Platform"), F("cash", "Cash", "amount0")], ["Tiger, 350"],
-   "Uninvested cash (buying power) only, never the portfolio total.")
+                                     F("cost", "Total cost", "amount"), F("platform", "Platform", required=False), F("currency", "Currency", required=False)],
+   ["Invesco QQQ, QQQ, etf, 3.5, 1800, Tiger, USD", "ES3 STI ETF, ES3.SI, etf, 100, 330, Tiger", "Bitcoin, bitcoin, crypto, 0.1, 5000, Coinbase"],
+   "Currency is what the holding trades in (default SGD). Total cost = everything you paid for the units you hold, in that currency. Its price is fetched in that currency and converted to SGD for net worth."),
+_t("broker_cash", "Brokerage cash", [F("platform", "Platform"), F("cash", "Cash", "amount0"), F("currency", "Currency", required=False)], ["Tiger, 350", "Tiger, 500, USD"],
+   "Uninvested cash (buying power) only, never the portfolio total. One line per currency you hold: Tiger, 500, USD makes an account called Tiger USD.")
 _t("buy", "Investment purchase", [F("symbol", "Symbol"), F("value", "Value", "qty"), F("mode", "Amount or units", "choice", True, MODE), F("price", "Price", "qty", False),
                                   F("paid_from", "Paid from", required=False), F("date", "Date", "date", False)],
-   ["QQQ, 100, amount, , DBS Bank, 05 Oct 26", "QQQ, 0.25, units"], "Amount = S$ you spent (fractional shares are fine). Units = shares you bought. Price is per unit in SGD if you know it.")
+   ["QQQ, 100, amount, , Tiger USD, 05 Oct 26", "QQQ, 135, amount, , DBS Bank", "QQQ, 0.25, units"],
+   "Amount = money you spent, in the currency of the account you pay from (fractional shares are fine). Units = shares you bought. Price is per unit in the holding's currency if you know it. "
+   "Paying a USD stock from an SGD account converts at today's rate (an estimate you can correct with Adjust units).")
 _t("plan", "Monthly investment plan", [F("symbol", "Symbol"), F("amount", "Monthly amount", "amount"), F("day", "Day", "day"), F("paid_from", "Paid from", required=False)],
    ["QQQ, 500, 5, DBS Bank"])
 _t("trip", "Trip", [F("name", "Name"), F("start", "Start", "date"), F("end", "End", "date", False), F("currency", "Currency", required=False), F("budget", "Budget", "amount", False)],
@@ -108,7 +112,8 @@ _t("trip", "Trip", [F("name", "Name"), F("start", "Start", "date"), F("end", "En
 _t("income_entry", "Income entry", [F("source", "Source"), F("amount", "Amount", "amount"), F("account", "Account", required=False), F("gross", "Gross", "amount", False),
                                     F("deductions", "Deductions", "amount0", False)], ["Salary, 3500, DBS Bank", "Salary, 4200, DBS Bank, 5200, 1000"])
 _t("settle", "Repayment from a friend", [F("person", "Person"), F("amount", "Amount", "amount"), F("account", "Account", required=False)], ["Bob, 40, PayNow"])
-_t("transfer", "Transfer", [F("amount", "Amount", "amount"), F("from_", "From"), F("to", "To")], ["200, DBS Bank, Cash"])
+_t("transfer", "Transfer", [F("amount", "Amount", "amount"), F("from_", "From"), F("to", "To"), F("received", "Received", "amount", False)], ["200, DBS Bank, Cash", "1000, DBS Bank, Tiger USD, 740"],
+   "Between accounts that hold different currencies, say how much arrives: 1000 leaves DBS Bank (SGD) and 740 reaches Tiger USD.")
 _t("refund", "Refund", [F("amount", "Amount", "amount"), F("category", "Category", required=False), F("account", "Account")], ["20, Shopping, DBS Card"])
 _t("budget_set", "Budget limit", [F("name", "Category (or Total, Yearly)"), F("amount", "Amount", "amount")], ["Food, 650", "Total, 2000", "Yearly, 12000"])
 _t("claim_paid", "Claim payout", [F("claimant", "Claimant"), F("amount", "Amount", "amount"), F("account", "Account", required=False)], ["Acme, 25, DBS Bank"])

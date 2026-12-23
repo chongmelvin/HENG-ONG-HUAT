@@ -524,10 +524,22 @@ class CommandsV1:
                     return [Reply(str(e))]
                 src = {"medisave": "MediSave", "cpf_oa": "CPF OA", "cpf_sa": "CPF SA"}.get(b.cpf_source, "CPF")
                 return [Reply(f"✅ Noted. {fmt(b.memo_cpf)} for {b.name} comes out of {src}, so it is not counted in your spending.")]
+            if b.is_transfer and not b.account_id:            # a card payment with no paying account yet
+                accts = [a for a in self.repo.all(Account) if a.status == ACTIVE and a.type in (AccountType.BANK, AccountType.CASH, AccountType.EWALLET)]
+                p = self.pend("bill_acct", {"bill_id": bid}, awaiting_text=True)
+                return [Reply(f"Which account did you pay {b.name} from? Tap one, or type its name.",
+                              self.buttons(p, *[[(a.name, "acct", a.id) for a in accts[i:i + 3]] for i in range(0, len(accts), 3)], [("Cancel", "cancel", "")]))]
             p = self.pend("bill_amount", {"bill_id": bid}, awaiting_text=True)
             last = b.last_amount or b.amount
             cpf = f" (the other {fmt(b.memo_cpf)} comes out of CPF and isn't counted)" if b.memo_cpf else ""
-            return [Reply(f"How much did you pay{cpf}? Reply with the amount.", [[Button(fmt(last), f"x:billpay:{bid}:{last}")]])]
+            btns = [Button(fmt(last), f"x:billpay:{bid}:{last}")] if last else []
+            if b.is_transfer:
+                from ..core import networth as _nw
+                owed = -_nw.computed_balances(self.repo, self.settings()).get(b.ref_id, ZERO)
+                if owed > 0:
+                    btns = [Button(f"Pay what you owe ({fmt(owed)})", f"x:billpay:{bid}:{owed}")] + btns
+                return [Reply("How much did you pay to the card? Reply with the amount. This is a transfer, not spending.", [btns] if btns else [])]
+            return [Reply(f"How much did you pay{cpf}? Reply with the amount.", [btns] if btns else [])]
         if action == "snooze":
             bills_core.snooze(self.repo, bid, self.today())
             return [Reply("I'll remind you again tomorrow at 9:00.")]

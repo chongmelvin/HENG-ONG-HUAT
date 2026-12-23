@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Optional
 
 from ..core import bills as bills_core
+from ..core.fxrates import Rates
 from ..core import budgets, cards as cards_core, claims as claims_core, insurance as ins_core, items as items_core
 from ..core import networth, people as people_core, savings, splits, vouchers
 from ..core.ledger import NetIndex, active_expenses
@@ -139,15 +140,20 @@ def _nw_data(repo, settings: Settings, start: date, end: date, avg_net: Decimal)
         return None
     prev = networth.previous_snapshot(repo, snap.date)
     accts = {a.id: a for a in repo.all(Account)}
-    bal = {b.account_id: b.amount for b in snap.balances}
-    bank = sum((v for k, v in bal.items() if accts.get(k) and accts[k].type == AccountType.BANK), ZERO)
-    cash = sum((v for k, v in bal.items() if accts.get(k) and accts[k].type in (AccountType.CASH, AccountType.EWALLET)), ZERO)
-    other_pos = sum((v for k, v in bal.items() if accts.get(k) and accts[k].type in (AccountType.BROKERAGE,) and v > 0), ZERO)
-    liabilities = -sum((v for v in bal.values() if v < 0), ZERO)
-    by_type = investments.by_type(repo)
+    bal = {b.account_id: b.amount for b in snap.balances}                          # in each account's own currency
+    srates = Rates.from_snapshot(repo, snap)
+
+    def sgd(k, v):
+        return (v * srates.to_sgd(accts[k].currency)).quantize(Decimal("0.01")) if k in accts else v
+    bal_sgd = {k: sgd(k, v) for k, v in bal.items()}
+    bank = sum((v for k, v in bal_sgd.items() if accts.get(k) and accts[k].type == AccountType.BANK), ZERO)
+    cash = sum((v for k, v in bal_sgd.items() if accts.get(k) and accts[k].type in (AccountType.CASH, AccountType.EWALLET)), ZERO)
+    other_pos = sum((v for k, v in bal_sgd.items() if accts.get(k) and accts[k].type in (AccountType.BROKERAGE,) and v > 0), ZERO)
+    liabilities = -sum((v for v in bal_sgd.values() if v < 0), ZERO)
+    by_type = investments.by_type(repo, srates)
     items = [("Bank deposits", bank), ("Cash and e-wallets", cash), ("Money owed to you", snap.owed)]
     if other_pos:
-        items.append(("Other assets", other_pos))
+        items.append(("Brokerage cash", other_pos))
     items += [(k, v) for k, v in by_type.items()]
     items = [(k, v) for k, v in items if v > 0]
     gross = _sum(v for _, v in items)
@@ -168,14 +174,15 @@ def _nw_data(repo, settings: Settings, start: date, end: date, avg_net: Decimal)
             s = by_month[k]
             trend.append((calendar.month_abbr[k[1]], s.fixed, s.variable))
     fixed_rows = []
+    prates = Rates.from_snapshot(repo, prev) if prev else srates
     pb = {b.account_id: b.amount for b in prev.balances} if prev else {}
     for a in networth.fixed_accounts(repo):
-        fixed_rows.append((a.name, pb.get(a.id, ZERO), bal.get(a.id, ZERO)))
+        fixed_rows.append((a.name + (f" ({a.currency}, in SGD)" if a.currency != "SGD" else ""), prates.sgd(pb.get(a.id, ZERO), a.currency), srates.sgd(bal.get(a.id, ZERO), a.currency)))
     fixed_rows.append(("Money owed to you", prev.owed if prev else ZERO, snap.owed))
-    recon = networth.reconcile(repo, settings, bal, snap.date) if not snap.balances == [] else None
+    recon = networth.reconcile(repo, settings, bal, snap.date, srates) if not snap.balances == [] else None
     return NetWorthData(
         snap=snap, prev=prev, asset_types=items, liabilities=liabilities, gross_assets=gross,
-        holdings=investments.table(repo, snap.date, month_start=prev.date if prev else None), trend=trend,
+        holdings=investments.table(repo, snap.date, month_start=prev.date if prev else None, rates=srates), trend=trend,
         bridge=networth.bridge(repo, settings, prev, snap) if prev else None,
         runway=networth.runway_months(repo, snap, avg_net), fixed_rows=fixed_rows, recon=recon,
         liquid=networth.liquid_assets(snap, repo))

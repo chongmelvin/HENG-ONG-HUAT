@@ -101,6 +101,12 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return self.setup_text(p, text)
         if kind == "receipt_name":
             return self.item_name_text(p, text)
+        if kind == "bill_acct":
+            from ..core.lookup import find_account as _fa
+            a = _fa(self.repo, text.strip())
+            if a is None:
+                return [Reply(f"I don't know the account {text.strip()}. Tap one of the buttons, or type an account you have.")]
+            return self._bill_set_acct(p, a.id)
         if kind == "trade_units":
             return self.trade_units_text(p, text)
         if kind == "income_acct":
@@ -281,6 +287,11 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return self.bigticket_callback(p, action, arg)
         if k == "confirm":
             return self.do_confirm(p, action, arg)
+        if k == "bill_acct":
+            if action == "cancel":
+                self.drop(p)
+                return [Reply("Cancelled. Nothing recorded.")]
+            return self._bill_set_acct(p, arg)
         if k == "income_acct":
             if action == "cancel":
                 self.drop(p)
@@ -402,6 +413,14 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return self.cmd_trip("end" if k == "tripend" else "pause")
         return [Reply("Unknown button.")]
 
+    def _bill_set_acct(self, p, account_id: str) -> list[Reply]:
+        from ..domain.models import Bill
+        self.drop(p)
+        b = self.repo.get(Bill, p.payload["bill_id"])
+        b.account_id = account_id
+        self.repo.update(b)
+        return self.bill_callback(b.id, "paid")
+
     def plan_callback(self, action: str, plan_id: str) -> list[Reply]:
         from ..v2 import investments as inv
         from ..domain.models import Holding, InvestmentPlan
@@ -417,7 +436,7 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
             return [Reply(f"I'll remind you about {h.symbol} again in 3 days.")]
         try:
             inv.refresh_one(self.repo, self.prices, h, self.today(), self.fx)
-            t = inv.log_plan_buy(self.repo, self.now(), plan_id)
+            t = inv.log_plan_buy(self.repo, self.now(), plan_id, rates=self.rates())
         except LedgerError as e:
             return [Reply(str(e))]
         acct = self.repo.get(Account, t.account_id) if t.account_id else None

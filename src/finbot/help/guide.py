@@ -96,7 +96,7 @@ def build_guide(today: date | None = None) -> bytes:
     story.append(Paragraph("Quick start", h2))
     for i, t_ in enumerate([
         "Create a private group with only you and the bot. Make the bot an admin with permission to delete messages, and turn privacy mode off in BotFather.",
-        "Send /start. The setup wizard (15 short steps) asks for the basics, a PIN of 6 or more digits, the access check, categories and budgets, accounts with their balances, income, bills, people, places, credit cards, insurance, vouchers and investments. Each step shows a copy-paste form; you can paste several lines at once, and Skip anything.",
+        "Send /start. The setup wizard (15 short steps) asks for the basics, a PIN of 6 or more digits, the access check, categories and budgets, accounts with their balances, credit cards (with the account you pay the bill from), income, bills, people, places, insurance, vouchers and investments. Each step shows a copy-paste form; you can paste several lines at once, and Skip anything.",
         "Log your first entry by typing it, for example: chicken rice 5.50 paylah.",
         "Check /budget to see what is left in each category, and /owed to see what friends owe you.",
         "On the 1st of the month at 9:00 am you get your report. Tap Start monthly review to tidy up and confirm your balances.",
@@ -284,6 +284,12 @@ def build_guide(today: date | None = None) -> bytes:
         ("You", "(deletes a dinner Bob already part-repaid)"),
         ("Bot", ":w: This dinner has a receivable from Bob and a S$40.00 repayment. Deleting it removes the receivable and keeps S$40.00 as a credit you owe Bob. [Delete] [Cancel]")]))
 
+    story.append(flow("C4", "Paying a credit card bill: a transfer, never spending", "Happy", [
+        ("You", "Phone, bills, $38 DBS Altitude"), ("Bot", ":ok: Saved lah. S$38.00, Bills, DBS Altitude, Alone, today."),
+        ("Bot", "(19 Oct) Reminder ah: DBS Altitude bill is due Thu 22 Oct 26 (in 3 days). Paying a card is recorded as a transfer, never spending. [Paid] [Snooze] [Skip]"),
+        ("You", "(taps Paid)"), ("Bot", "How much did you pay to the card? Reply with the amount. This is a transfer, not spending. [Pay what you owe (S$907.00)]"),
+        ("You", "(taps Pay what you owe)"), ("Bot", ":ok: Logged: DBS Altitude bill payment S$907.00 (a transfer, not an expense).")],
+        "The purchases on the card were already counted as spending when you logged them, so paying the statement only moves money from your bank to the card: your owed balance goes down, your spending does not change. The Credit cards step creates this reminder for you (pay-from account optional; I ask which account when you tap Paid). In the Bills step, a bill named after a card is treated the same way, and a phone bill paid BY the card is an ordinary bill. You can also record it yourself: /transfer 907, DBS Bank, DBS Altitude."))
     story.append(flow("C3", "Premiums paid from CPF (MediSave, CPF OA/SA)", "Happy", [
         ("You", "/insurance add MediShield Life, Basic, Hospital, 540, yearly, 05 Jan 27, MediSave"),
         ("Bot", ":ok: MediShield Life Basic saved: S$540.00 yearly, next due 05 Jan 27, from MediSave S$540.00."),
@@ -347,12 +353,13 @@ def build_guide(today: date | None = None) -> bytes:
         ("Bot", "Step 5/15 Budgets ... then Step 6/15 Accounts: one account per line: Name, Type, Balance"),
         ("You", "DBS Bank, bank, 18200.50\nCash, cash, 240\nPayLah, ewallet, 85"),
         ("Bot", ":ok: DBS Bank (bank) with S$18,200.50  :ok: Cash (cash) with S$240.00  :ok: PayLah (ewallet) with S$85.00\nAdd more lines, or tap Done."),
-        ("Bot", "... income, bills, people, places, credit cards (with the balance you owe), insurance, vouchers, investments ..."),
+        ("Bot", "Step 7/15 Credit cards: DBS, Altitude, 4444, 15, 22, 5000, 192, Mar, miles, 907, DBS Bank  (balance owed, and the account you pay the bill from)"),
+        ("Bot", "... income, bills, people, places, insurance, vouchers, investments ..."),
         ("Bot", "Step 15/15 Finish: you have 10 categories, 4 accounts and 3 people. Tap Done to save your starting balances as your first snapshot. [Done]"),
         ("Bot", ":ok: All set. Your starting balances are saved as your first snapshot: net worth S$17,618. You're set. Log your first entry any time.")],
         "Credit cards and brokerage are not accepted in the Accounts step; they have their own steps. Your balances become the first snapshot, so you do not need /snapshot until month-end."))
     story.append(flow("Z2", "Pasting several lines, and one bad line", "Happy", [
-        ("Bot", "Step 7/15 Income: regular income, one per line: Name, Amount, Pay day, Account"),
+        ("Bot", "Step 8/15 Income: regular income, one per line: Name, Amount, Pay day, Account"),
         ("You", "Salary, 3620, 25, DBS Bank"), ("Bot", ":ok: Salary S$3,620.00 on day 25 into DBS Bank\nAdd more lines, or tap Done."),
         ("You", "(in the Accounts step) DBS Bank, bank, 100\nOCBC, bank, lots\nCash, cash, 5"),
         ("Bot", ":ok: DBS Bank (bank) with S$100.00\n:x: Line 2: Balance must be a number, for example 18200.50.\nExpected: Name, Type, Balance\nExample: DBS Bank, bank, 18200.50\n:ok: Cash (cash) with S$5.00"),
@@ -366,7 +373,7 @@ def build_guide(today: date | None = None) -> bytes:
         ("You", "Tiger, brokerage, 350  (in Accounts)"), ("Bot", "Type must be one of: bank, cash, ewallet.")]))
     story.append(flow("Z4", "Leave and come back, or redo one part", "Edge", [
         ("You", "(stops at step 6; the bot restarts, or a day passes)"), ("You", "/setup"), ("Bot", "Step 6/15 Accounts ... (resumes at the first unfinished step; saved answers are kept)"),
-        ("You", "/setup bills"), ("Bot", "Step 8/15 Bills and timings: bills, one per line: Name, Due day, Amount, Fixed or variable, Account, Remind days"),
+        ("You", "/setup bills"), ("Bot", "Step 9/15 Bills and timings: bills, one per line: Name, Due day, Amount, Fixed or variable, Account, Remind days"),
         ("You", "/setup pause"), ("Bot", "Setup paused. Send /setup to continue. (your next message is logged normally)")],
         "A question waiting for an answer is kept in memory, so after a restart send /setup to resume."))
     story.append(flow("Z5", "Setup check failures", "Unhappy", [
@@ -395,11 +402,11 @@ def build_guide(today: date | None = None) -> bytes:
     story.append(Paragraph("2.13 Investments", h2))
     story.append(flow("D1", "Set up holdings, brokerage cash and a monthly plan", "Happy", [
         ("You", "/setup investments"), ("Bot", "Step 14/15 Investments: add your investing set-up. Brokerage cash is uninvested cash only (never the portfolio total); holdings are valued automatically from units and price. [Brokerage cash] [Holdings] [Monthly plans] [Done]"),
-        ("You", "(taps Brokerage cash)"), ("Bot", "Platform, Cash\nExample: Tiger, 350"), ("You", "Tiger, 350"), ("Bot", ":ok: Tiger cash S$350.00"),
+        ("You", "(taps Brokerage cash)"), ("Bot", "Platform, Cash, Currency\nExample: Tiger, 350  or  Tiger, 500, USD"), ("You", "Tiger, 350\nTiger, 500, USD"), ("Bot", ":ok: Tiger cash S$350.00  :ok: Tiger USD cash USD 500.00"),
         ("You", "(taps Back to menu, then Holdings)"), ("Bot", "Name, Symbol, Type, Units, Total cost, Platform\nExample: Invesco QQQ, QQQ, etf, 3.5, 2100, Tiger"),
-        ("You", "Invesco QQQ, QQQ, etf, 3.5, 2100, Tiger\nBitcoin, bitcoin, crypto, 0.1, 5000, Coinbase"), ("Bot", ":ok: Invesco QQQ (QQQ): 3.5 units, cost S$2,100.00  :ok: Bitcoin (bitcoin): 0.1 units, cost S$5,000.00"),
+        ("You", "Invesco QQQ, QQQ, etf, 3.5, 1800, Tiger, USD\nES3 STI ETF, ES3.SI, etf, 100, 330, Tiger"), ("Bot", ":ok: Invesco QQQ (QQQ): 3.5 units, cost USD 1,800.00  :ok: ES3 STI ETF (ES3.SI): 100 units, cost S$330.00"),
         ("You", "(Monthly plans)  QQQ, 500, 5, DBS Bank"), ("Bot", ":ok: QQQ: S$500.00 on day 5 each month. I'll remind you daily until you log it.")],
-        "Total cost is everything you paid for the units you hold, in SGD. /snapshot asks for brokerage CASH only; holdings are valued from units x price, so entering the portfolio total would count them twice."))
+        "Currency is what the holding trades in (default SGD) and the total cost is in that currency. Its price is fetched in that currency and converted to SGD for net worth. Add one brokerage cash line per currency you hold. /snapshot asks for brokerage CASH only, in each account's own currency; holdings are valued from units x price, so entering the portfolio total would count them twice."))
     story.append(flow("D2", "Log a purchase: S$100 of a share, or by units", "Happy", [
         ("You", "/buy QQQ, 100, amount, , DBS Bank, 05 Oct 26"),
         ("Bot", ":ok: Bought 0.2 QQQ for S$100.00, paid from DBS Bank. You now hold 3.7 units (cost S$2,200.00).\nUnits are estimated at S$500.00 each. If your broker shows different units, tap Adjust units.\nA purchase is a transfer into investments, not spending. [Adjust units]"),
@@ -407,6 +414,13 @@ def build_guide(today: date | None = None) -> bytes:
         ("Bot", ":ok: Corrected: 0.198732 QQQ, price S$503.20 each. You now hold 3.698732 units."),
         ("You", "/buy QQQ, 0.25, units, 480"), ("Bot", ":ok: Bought 0.25 QQQ for S$120.00 ... (price you gave, so nothing is estimated)")],
         "Fractional shares are fine. The money leaves the account you name (or the platform's cash account), the holding's units and cost go up, and your budgets are untouched."))
+    story.append(flow("D5", "Buying a USD stock: from USD cash or from an SGD account", "Happy", [
+        ("You", "/transfer 1000, DBS Bank, Tiger USD, 740"), ("Bot", ":ok: Transferred S$1,000.00 from DBS Bank to Tiger USD (USD 740.00 received). A transfer is not an expense or income."),
+        ("You", "/buy QQQ, 100, amount, , Tiger USD"), ("Bot", ":ok: Bought 0.2 QQQ for USD 100.00, paid from Tiger USD. You now hold 3.7 units (cost USD 1,900.00). ... [Adjust units]"),
+        ("You", "/buy QQQ, 135, amount, , DBS Bank"), ("Bot", ":ok: Bought 0.2 QQQ for USD 100.00, paid S$135.00 from DBS Bank. Units are estimated at USD 500.00 each; converted at today's rate (USD 1 = SGD 1.3500); if your broker shows different units, tap Adjust units."),
+        ("You", "/snapshot"), ("Bot", "Step 5/7: balance of Tiger USD in USD?   (enter it in USD; the bot converts for your net worth)"),
+        ("You", "Kopi, food, $2 Tiger USD"), ("Bot", "Tiger USD holds USD. Spending, income and repayments use SGD accounts; move money with /transfer, for example: /transfer 1000, DBS Bank, Tiger USD, 740 (1000 SGD sent, 740 USD received).")],
+        "Each account is compared in its own currency, so exchange-rate moves never create a reconciliation gap. The report's net worth bridge shows moves on USD cash as Currency moves, and moves on shares (price and rate) under market gains. Any 3-letter currency works (HKD, JPY, ...). A rate that can't be fetched falls back to the last known one; a snapshot refuses to guess a rate it has never had."))
     story.append(flow("D3", "The monthly investment reminder", "Happy", [
         ("You", "/invest plan QQQ, 500, 5, DBS Bank"), ("Bot", ":ok: QQQ: S$500.00 on day 5 each month. I'll remind you daily from the 5th until you log the buy (tap Skip this month to stop)."),
         ("Bot", "(5 Nov, 9:00) Reminder ah: QQQ: your S$500.00 monthly buy (planned for the 5th) isn't logged yet. [Log S$500 now] [Skip this month] [Snooze 3 days]"),
@@ -476,6 +490,7 @@ def build_guide(today: date | None = None) -> bytes:
         ["Receivable", "Money a friend owes you after you paid for them."],
         ["Savings buckets", "Virtual goals (house, car, retirement) that float across your combined assets."],
         ["Liquid runway", "Bank, cash and e-wallet balances divided by your average monthly net spend, in months."],
+        ["Account currency", "A brokerage cash account can hold any currency (Tiger USD). Spending, income and repayments always use SGD accounts; move money in with /transfer giving both amounts. Net worth converts each balance at the snapshot's rate, which is stored with it."],
         ["Brokerage cash", "Uninvested cash (buying power) at a broker. It is a fixed asset you enter in /snapshot. Your holdings are variable assets valued from units and price, so never enter the portfolio total."],
         ["Charged (paid)", "What a card or account was billed. Miles and card audits use it; budgets use net spend. Friends repaying changes net spend, not what the card charged."],
         ["Paid from CPF", "A premium deducted from MediSave or CPF. It is a reminder and part of premium totals, never spending. CPF balances are not tracked."],

@@ -2114,3 +2114,34 @@ Bot: ✅ Saved ... 🔄 Topped up PayLah S$50.00 from DBS Bank (it had S$0.00).
 
 Automated in `test_vouchers_topup.py`.
 
+### 27.4 Card bills as transfers, and multi-currency investing (added later)
+
+**Card bills.** The Credit cards step now comes right after Accounts and creates the card's payment reminder as a **transfer**. Tapping Paid records a transfer from the paying account to the card; it never creates spending. A bill line named after a card (`DBS Altitude bill`) is treated the same way; a phone bill paid *by* the card is an ordinary bill.
+
+**Currencies.** A brokerage cash account can hold any currency (`Tiger, 500, USD` makes `Tiger USD`). A holding has a currency (price and cost are in it). Purchases come out of the paying account in its own currency; a USD stock paid from an SGD account converts at the day's rate (flagged as an estimate). Net worth converts at the snapshot's stored rates. Spending, income and repayments stay on SGD accounts.
+
+| ID | Type | Pri | Scenario | Input | Expected |
+| --- | --- | --- | --- | --- | --- |
+| TC-CCB-01 | H | P0 | Card step creates the reminder | `DBS, Altitude, 4444, 15, 22, 5000, 192, Mar, miles, 907, DBS Bank` | account at −S$907; "DBS Altitude bill" due day 22, a transfer from DBS Bank |
+| TC-CCB-02 | H | P0 | Paying the card is a transfer | Paid → "Pay what you owe" | one transfer, no expense; card owed → 0; bank −amount; spending unchanged |
+| TC-CCB-03 | H | P1 | No paying account yet | Paid | asks "Which account did you pay … from?"; buttons or typed name |
+| TC-CCB-04 | U | P0 | A card bill typed in the Bills step | `DBS Altitude bill, 22, 800, variable, DBS Bank` / `DBS Card bill, …` | refused: already has a payment reminder |
+| TC-CCB-05 | U | P1 | Looks like a card payment, no such card | `Visa card bill, 5, 100, variable` | explained: set the card up in the Credit cards step |
+| TC-CCB-06 | H | P0 | Phone bill paid by the card | `Phone, 23, 38, fixed, DBS Altitude` | ordinary bill; Paid logs one S$38 expense on the card |
+| TC-CCB-07 | H | P1 | Setup order | `/start` | Credit cards is step 7, before Income, Bills |
+| TC-CUR-01 | H | P0 | Brokerage cash per currency | `Tiger, 350` and `Tiger, 500, USD` | accounts "Tiger" (SGD) and "Tiger USD" (USD) |
+| TC-CUR-02 | U | P1 | Bad currency | `Tiger, 1, usdx` | "not a currency code" |
+| TC-CUR-03 | H | P0 | Holding in USD | `Invesco QQQ, QQQ, etf, 3.5, 1800, Tiger, USD` | price fetched in USD; value shown as USD and SGD; return in USD |
+| TC-CUR-04 | H | P1 | Provider quotes another currency | provider in SGD, holding in USD | converted into USD |
+| TC-CUR-05 | H | P0 | Buy from USD cash | `/buy QQQ, 100, amount, , Tiger USD` | 0.2 units; Tiger USD −USD 100; no conversion note |
+| TC-CUR-06 | H | P0 | Buy a USD stock from an SGD account | `/buy QQQ, 135, amount, , DBS Bank` | USD 100 of stock; DBS −S$135 at today's rate; flagged estimated; Adjust units |
+| TC-CUR-07 | H | P1 | Default funding account follows the currency | `/buy QQQ, 100, amount` | pays from Tiger USD, not Tiger (SGD) |
+| TC-CUR-08 | H | P0 | Transfer across currencies | `/transfer 1000, DBS Bank, Tiger USD, 740` | DBS −S$1,000, Tiger USD +USD 740; without the last amount: refused with the form |
+| TC-CUR-09 | U | P0 | Foreign account refuses spending | `Kopi, food, $2 Tiger USD`, `/income …`, `/settle …` | "Tiger USD holds USD …" |
+| TC-CUR-10 | H | P0 | Rate move creates no gap | same USD balance, rate 1.35 → 1.40 | reconciliation gap 0 ✅; net worth up; bridge shows Currency moves |
+| TC-CUR-11 | U | P1 | Never guessed | no rate ever fetched | snapshot refuses ("I don't have a USD exchange rate yet"); reports show unconverted instead of failing |
+| TC-CUR-12 | H | P1 | Feed down | rate fetch fails | last known rate used and flagged |
+| TC-CUR-13 | H | P1 | Reports in SGD | monthly report with USD holding and cash | asset types, holdings (cost, value), reconciliation all in SGD; PDF renders |
+
+Automated in `test_card_bill.py` (CCB) and `test_multicurrency.py` (CUR).
+

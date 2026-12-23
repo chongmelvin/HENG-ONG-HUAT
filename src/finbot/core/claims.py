@@ -35,6 +35,8 @@ def pay(repo, now: datetime, claimant: str, amount: Decimal, account_id: str, *,
     owed = sum((c.outstanding for c in open_), ZERO)
     if amount <= 0:
         raise LedgerError("The amount must be more than 0.")
+    from .ledger import require_sgd
+    require_sgd(repo, account_id)
     if amount > owed and not confirm_excess:
         raise ExcessPayout(owed, amount - owed)
     left, touched = amount, []
