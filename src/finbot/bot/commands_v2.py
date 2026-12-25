@@ -99,6 +99,19 @@ class CommandsV2:
                 return [Reply("Type must be stock, etf or crypto.")]
             h = investments.add_holding(self.repo, self.now(), name=" ".join(toks[5:]), symbol=toks[1], type=typ, units=D(toks[3]), cost_basis=D(toks[4]))
             return [Reply(f"✅ Added {h.name}. Prices are fetched automatically.")]
+        if sub == "platform":
+            bits = [b.strip() for b in tail.split(",")]
+            if len(bits) != 2 or not all(bits):
+                return [Reply("Expected: Symbol, Platform\nExample: /invest platform BTC, Coinbase")]
+            blank = [h for h in investments.holdings_matching(self.repo, bits[0]) if not h.platform]
+            if len(blank) != 1:
+                return [Reply(f"I need exactly one {bits[0]} holding without a platform to rename; I found {len(blank)}.")]
+            if any(h.platform.lower() == bits[1].lower() for h in investments.holdings_matching(self.repo, bits[0])):
+                return [Reply(f"{bits[0]} on {bits[1]} already exists.")]
+            h = blank[0]
+            h.platform = bits[1]
+            self.repo.update(h)
+            return [Reply(f"✅ {h.name} is now on {bits[1]}.")]
         if sub == "plan":
             if not tail:
                 plans = self.repo.find(InvestmentPlan, status=ACTIVE)
@@ -107,9 +120,12 @@ class CommandsV2:
                 return [Reply("\n".join(f"{self.repo.get(Holding, p.holding_id).symbol}: {fmt(p.amount)} on day {p.day}" + (f" from {self.acct_name(p.paid_from)}" if p.paid_from else "") for p in plans)
                               + "\nI remind you daily from the plan day until you log the buy.")]
             f = T["plan"].parse(tail, self.today())
-            h = investments.find_holding(self.repo, f["symbol"])
-            if not h:
+            cands = investments.holdings_matching(self.repo, f["symbol"])
+            if not cands:
                 return [Reply(f"I don't have {f['symbol']}. Add it first: /invest add {T['holding'].example}")]
+            if len(cands) > 1:
+                return [Reply(f"{f['symbol']} is held on " + " and ".join(h.platform or "no platform" for h in cands) + f". Name one, for example {cands[0].symbol}@{cands[0].platform or 'Platform'}.")]
+            h = cands[0]
             acct = find_account(self.repo, f["paid_from"]) if f["paid_from"] else None
             if f["paid_from"] and not acct:
                 return [Reply(f"I don't know the account {f['paid_from']}.")]
@@ -124,11 +140,17 @@ class CommandsV2:
         if not rows:
             return out + [Reply("No holdings yet.\nExpected: " + T["holding"].expected + "\nExample: /invest add " + T["holding"].example)]
         tot = sum((r.value for r in rows), ZERO)
-        lines = [f"Investments {fmt(tot, 0)}:"] + [f"{r.holding.name}{' *' if r.stale else ''}: " + (f"{fmt_money(r.native_value, r.currency, 0)} = " if r.currency != "SGD" else "")
+        lines = [f"Investments {fmt(tot, 0)}:"] + [f"{r.label}{' *' if r.stale else ''}: " + (f"{fmt_money(r.native_value, r.currency, 0)} = " if r.currency != "SGD" else "")
                                                     + f"{fmt(r.value, 0)} ({r.return_pct:+.1f}%, {r.share_pct:.0f}% of total)" for r in rows]
-        big = [r for r in rows if r.share_pct > 30]
+        by_sym: dict[str, list] = {}
+        for r in rows:
+            by_sym.setdefault(r.holding.symbol.lower(), []).append(r)
+        for grp in by_sym.values():                             # a symbol held on several platforms also gets a combined line
+            if len(grp) > 1:
+                lines.append(f"{grp[0].holding.symbol} total: {fmt(sum((r.value for r in grp), ZERO), 0)} across " + ", ".join(r.holding.platform or "no platform" for r in grp))
+        big = investments.concentration_flags(self.repo)
         if big:
-            lines.append(f"⚠️ {big[0].holding.name} is {big[0].share_pct:.0f}% of your investments (flag above 30%).")
+            lines.append(f"⚠️ {big[0].holding.symbol} is {big[0].share_pct:.0f}% of your investments across all platforms (flag above 30%).")
         lines.append("Log a purchase with /buy. Brokerage cash is separate: /snapshot asks for the cash only.")
         return out + [Reply("\n".join(lines), sensitive=True)]
 
@@ -137,12 +159,28 @@ class CommandsV2:
         if not args.strip():
             return [Reply("Expected: " + T["buy"].expected + "\nExample: /buy " + T["buy"].examples[0] + "\nOr by units: /buy " + T["buy"].examples[1], html=False)]
         f = T["buy"].parse(args, self.today())
-        h = investments.find_holding(self.repo, f["symbol"])
-        if not h:
-            return [Reply(f"I don't have {f['symbol']}. Add it first:\n/invest add {T['holding'].example}")]
         acct = find_account(self.repo, f["paid_from"]) if f["paid_from"] else None
         if f["paid_from"] and not acct:
             return [Reply(f"I don't know the account {f['paid_from']}. Use one of your accounts, or leave it blank.")]
+        h, cands = investments.pick_holding(self.repo, f["symbol"], acct)
+        if not cands:
+            return [Reply(f"I don't have {f['symbol']}. Add it first:\n/invest add {T['holding'].example}")]
+        if h is None:                                          # the same symbol on several platforms and nothing says which
+            p = self.pend("pick_holding", {"args": args})
+            return [Reply(f"{cands[0].symbol} is held on more than one platform. Which one is this purchase?",
+                          self.buttons(p, *[[(investments.holding_label(self.repo, c), "pick", c.id)] for c in cands], [("Cancel", "cancel", "")]))]
+        return self._do_buy(f, h, acct)
+
+    def pick_holding_callback(self, p, action: str, arg: str) -> list[Reply]:
+        self.drop(p)
+        if action == "cancel":
+            return [Reply("Cancelled. Nothing recorded.")]
+        f = T["buy"].parse(p.payload["args"], self.today())
+        h = self.repo.get(Holding, arg)
+        acct = find_account(self.repo, f["paid_from"]) if f["paid_from"] else None
+        return self._do_buy(f, h, acct)
+
+    def _do_buy(self, f: dict, h: Holding, acct) -> list[Reply]:
         if acct is None:                                       # default: the platform's cash in the holding's currency, else any cash there, else the last account used
             plat = (h.platform or "").lower()
             cash = [a for a in self.repo.all(Account) if a.type == AccountType.BROKERAGE and plat and a.name.lower().startswith(plat) and a.status == ACTIVE]
@@ -165,7 +203,7 @@ class CommandsV2:
         h = self.repo.get(Holding, h.id)
         cross = bool(acct) and acct.currency != t.currency
         src = (f", paid {fmt_money(t.account_amount, acct.currency)} from {acct.name}" if cross else f", paid from {acct.name}") if acct else ", no account set so no balance changed"
-        head = (f"✅ Bought {t.units.normalize():f} {h.symbol} for {fmt_money(t.amount, t.currency)}{src}. "
+        head = (f"✅ Bought {t.units.normalize():f} {h.symbol}" + (f" ({h.platform})" if len(investments.holdings_matching(self.repo, h.symbol)) > 1 and h.platform else "") + f" for {fmt_money(t.amount, t.currency)}{src}. "
                 f"You now hold {h.units.normalize():f} units (cost {fmt_money(h.cost_basis, h.currency)}).")
         est = ""
         btns = []

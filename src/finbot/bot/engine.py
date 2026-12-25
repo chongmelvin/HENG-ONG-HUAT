@@ -283,6 +283,8 @@ class Engine(ExpenseFlow, CommandsV1, CommandsV15, CommandsV2, SetupFlow, Base):
         k = p.kind
         if k in ("draft", "trip_ended"):
             return self.draft_callback(p, action, arg) if k == "draft" else self.draft_callback_trip(p, action, arg)
+        if k == "pick_holding":
+            return self.pick_holding_callback(p, action, arg)
         if k == "bigticket":
             return self.bigticket_callback(p, action, arg)
         if k == "confirm":

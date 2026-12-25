@@ -43,6 +43,8 @@ Setup is 15 steps: Basics, Security, Access check, Categories, Budgets, Accounts
 - **Paying a credit card bill is a transfer, never spending**: the card step creates the payment reminder; tapping Paid moves money from your bank to the card, so purchases are counted once (when you logged them).
 - **Currencies**: brokerage cash can be held per currency (`Tiger, 500, USD` makes `Tiger USD`); a holding trades in its own currency (`…, 1800, Tiger, USD`); buying a USD stock uses USD buying power, or converts from an SGD account at the day's rate. Balances are entered and reconciled in each account's own currency, so exchange-rate moves never create a gap; net worth converts at rates stored with each snapshot. Spending, income and repayments stay in SGD. Not tracked: foreign-currency bank accounts for spending, FX gain split out of share returns (gains are in the holding's currency), foreign-currency fees.
 
+- **Same coin or stock on several platforms**: a holding is a symbol on a platform, so `BTC` on Coinbase and `BTC` on Binance are separate holdings (same symbol on the same platform is refused). `/buy` picks by the paying account's platform, by `BTC@Binance`, or asks; prices are fetched once per symbol; the concentration warning and report chart add platforms together.
+
 ## How the tricky rules are implemented
 
 - **Net spend** counts the full amount until a friend repays or a claim is paid; a repayment lowers the month of the *original* expense (`core/ledger.NetIndex`).

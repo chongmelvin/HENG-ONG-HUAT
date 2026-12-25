@@ -125,8 +125,14 @@ def net_worth(d: MonthlyData):
     inv = [h for h in nw.holdings]
     if inv:
         st.append(Paragraph("Investment holdings", h2))
-        stocks = [(r.holding.name, r.value) for r in inv if r.holding.type.value != "crypto"]
-        crypto = [(r.holding.name, r.value) for r in inv if r.holding.type.value == "crypto"]
+        def by_symbol(rows):                                   # one slice per symbol, adding up every platform that holds it
+            acc: dict = {}
+            for r in rows:
+                name, v = acc.get(r.holding.symbol.lower(), (r.holding.name, ZERO))
+                acc[r.holding.symbol.lower()] = (name, v + r.value)
+            return list(acc.values())
+        stocks = by_symbol([r for r in inv if r.holding.type.value != "crypto"])
+        crypto = by_symbol([r for r in inv if r.holding.type.value == "crypto"])
         cells = []
         if stocks:
             cells.append(donut(_top_n(stocks), CW / 2 + 10 if crypto else CW, 122, center=(money(sum((v for _, v in stocks), ZERO), 0), "stocks, ETFs"), fs=6.8))
@@ -140,7 +146,7 @@ def net_worth(d: MonthlyData):
         ex = []
         for i, r in enumerate(inv, start=1):
             h = r.holding
-            rows.append([h.name + (" *" if r.stale else ""), h.type.value.upper() if h.type.value == "etf" else h.type.value.title(), money(r.cost, 0), money(r.value, 0),
+            rows.append([r.label + (" *" if r.stale else ""), h.type.value.upper() if h.type.value == "etf" else h.type.value.title(), money(r.cost, 0), money(r.value, 0),
                          money(r.gain, 0, sign=True), f"{r.return_pct:+.1f}%", money(r.month_move, 0, sign=True)])
             tc += r.cost; tv += r.value; tm += r.month_move
             ex.append(("TEXTCOLOR", (4, i), (5, i), GREEN if r.gain >= 0 else RED))

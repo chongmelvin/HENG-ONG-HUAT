@@ -421,6 +421,16 @@ def build_guide(today: date | None = None) -> bytes:
         ("You", "/snapshot"), ("Bot", "Step 5/7: balance of Tiger USD in USD?   (enter it in USD; the bot converts for your net worth)"),
         ("You", "Kopi, food, $2 Tiger USD"), ("Bot", "Tiger USD holds USD. Spending, income and repayments use SGD accounts; move money with /transfer, for example: /transfer 1000, DBS Bank, Tiger USD, 740 (1000 SGD sent, 740 USD received).")],
         "Each account is compared in its own currency, so exchange-rate moves never create a reconciliation gap. The report's net worth bridge shows moves on USD cash as Currency moves, and moves on shares (price and rate) under market gains. Any 3-letter currency works (HKD, JPY, ...). A rate that can't be fetched falls back to the last known one; a snapshot refuses to guess a rate it has never had."))
+    story.append(flow("D6", "The same coin or stock on two platforms", "Happy", [
+        ("You", "(Holdings step or /invest add)  Bitcoin, bitcoin, crypto, 0.1, 5000, Coinbase\nBitcoin, bitcoin, crypto, 0.05, 2800, Binance"),
+        ("Bot", ":ok: Bitcoin (bitcoin): 0.1 units, cost S$5,000.00  :ok: Bitcoin (bitcoin): 0.05 units, cost S$2,800.00"),
+        ("You", "Bitcoin, bitcoin, crypto, 1, 10, Binance"), ("Bot", ":x: bitcoin on Binance already exists. To add units use /buy; to hold it on another platform, give that platform."),
+        ("You", "/buy bitcoin, 1000, amount, , Binance"), ("Bot", ":ok: Bought 0.01 bitcoin (Binance) for S$1,000.00, paid from Binance. ...  (the paying account's platform chose the holding)"),
+        ("You", "/buy bitcoin@Coinbase, 1000, amount, , DBS Bank"), ("Bot", ":ok: Bought 0.01 bitcoin (Coinbase) ..."),
+        ("You", "/buy bitcoin, 1000, amount, , DBS Bank"), ("Bot", "bitcoin is held on more than one platform. Which one is this purchase? [Bitcoin (Coinbase)] [Bitcoin (Binance)] [Cancel]"),
+        ("You", "/invest"), ("Bot", "Investments S$16,000:\nBitcoin (Coinbase): S$11,000 (...)\nBitcoin (Binance): S$6,000 (...)\nbitcoin total: S$17,000 across Coinbase, Binance\n:w: bitcoin is 100% of your investments across all platforms (flag above 30%)."),
+        ("You", "/invest plan bitcoin, 100, 5"), ("Bot", "bitcoin is held on Coinbase and Binance. Name one, for example bitcoin@Coinbase.")],
+        "A holding is a symbol on a platform: the same symbol on the same platform is refused, on another platform it is a separate holding with its own cost. /buy decides which one from the account you pay from (Binance or Binance USD means the Binance holding), from SYMBOL@Platform, or by asking you. A symbol is priced once, and the concentration warning and the report's chart add its platforms together. /invest platform BTC, Coinbase gives an older holding a platform."))
     story.append(flow("D3", "The monthly investment reminder", "Happy", [
         ("You", "/invest plan QQQ, 500, 5, DBS Bank"), ("Bot", ":ok: QQQ: S$500.00 on day 5 each month. I'll remind you daily from the 5th until you log the buy (tap Skip this month to stop)."),
         ("Bot", "(5 Nov, 9:00) Reminder ah: QQQ: your S$500.00 monthly buy (planned for the 5th) isn't logged yet. [Log S$500 now] [Skip this month] [Snooze 3 days]"),

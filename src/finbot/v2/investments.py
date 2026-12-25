@@ -85,6 +85,11 @@ def add_holding(repo, now: datetime, *, name: str, symbol: str, type: HoldingTyp
                 platform: str = "", currency: str = "SGD") -> Holding:
     if units <= 0 or cost_basis <= 0:
         raise LedgerError("Units and cost basis must be positive.")
+    from ..core.lookup import norm
+    for x in repo.find(Holding, status=ACTIVE):                 # the same symbol may sit on several platforms, but only once per platform
+        if norm(x.symbol) == norm(symbol) and norm(x.platform) == norm(platform):
+            where = f" on {platform}" if platform else ""
+            raise LedgerError(f"{symbol}{where} already exists. To add units use /buy; to hold it on another platform, give that platform.")
     h = repo.add(Holding(id=new_id("ho"), name=name, symbol=symbol, type=type, units=units, cost_basis=cost_basis, platform=platform, currency=currency.upper()))
     audit(repo, now, "create", "holdings", h.id, name)
     return h
@@ -107,9 +112,13 @@ def _into(price: Decimal, cur: str, target: str, fx, today) -> Decimal:
 def refresh_prices(repo, provider: PriceProvider, today: date, fx: Optional[FxProvider] = None) -> RefreshResult:
     """Prices are kept in each holding's own currency (a provider quoting another currency is converted into it)."""
     ok, stale = [], []
+    cache: dict = {}                                          # one fetch per symbol, however many platforms hold it
     for h in repo.find(Holding, status=ACTIVE):
         try:
-            price, cur = provider.price(h, today)
+            key = (h.symbol.lower(), h.type, h.currency)
+            if key not in cache:
+                cache[key] = provider.price(h, today)
+            price, cur = cache[key]
             price = _into(price, cur, h.currency, fx, today)
             h.price, h.price_date = price.quantize(Decimal("0.0001")), today
             repo.update(h)
@@ -137,6 +146,7 @@ class HoldingRow:
     currency: str = "SGD"
     native_value: Decimal = ZERO
     cost: Decimal = ZERO
+    label: str = ""               # the name, with the platform when the symbol is held on several
 
 
 def table(repo, today: date, month_start: Optional[date] = None, rates: Optional[Rates] = None) -> list[HoldingRow]:
@@ -154,12 +164,23 @@ def table(repo, today: date, month_start: Optional[date] = None, rates: Optional
                 move = ((h.price - pts[-1].price) * h.units * rate[h.id]).quantize(Decimal("0.01"))
         cost = (h.cost_basis * rate[h.id]).quantize(Decimal("0.01"))
         rows.append(HoldingRow(h, vals[h.id], vals[h.id] - cost, float((h.value - h.cost_basis) / h.cost_basis * 100), float(vals[h.id] / total * 100) if total else 0.0,
-                               move, bool(h.price_date and (today - h.price_date).days > 3), h.currency, h.value, cost))
+                               move, bool(h.price_date and (today - h.price_date).days > 3), h.currency, h.value, cost, holding_label(repo, h)))
     return sorted(rows, key=lambda r: -r.value)
 
 
 def concentration_flags(repo, limit: Decimal = CONCENTRATION_LIMIT) -> list[HoldingRow]:
-    return [r for r in table(repo, date.today()) if r.share_pct / 100 > float(limit)]
+    """Symbols above the limit, counting a symbol across every platform that holds it (one row per symbol, with the combined share)."""
+    import dataclasses
+    from ..core.lookup import norm
+    groups: dict[str, list[HoldingRow]] = {}
+    for r in table(repo, date.today()):
+        groups.setdefault(norm(r.holding.symbol), []).append(r)
+    out = []
+    for rows in groups.values():
+        share = sum(r.share_pct for r in rows)
+        if share / 100 > float(limit):
+            out.append(dataclasses.replace(max(rows, key=lambda r: r.value), share_pct=share, value=sum((r.value for r in rows), ZERO)))
+    return out
 
 
 def by_type(repo, rates: Optional[Rates] = None) -> dict[str, Decimal]:
@@ -175,13 +196,41 @@ def by_type(repo, rates: Optional[Rates] = None) -> dict[str, Decimal]:
 UNIT = Decimal("0.000001")
 
 
-def find_holding(repo, text: str) -> Optional[Holding]:
+def holdings_matching(repo, text: str) -> list[Holding]:
+    """`BTC`, `Bitcoin` or `BTC@Binance`: every active holding that matches (the part after @ narrows it to one platform)."""
     from ..core.lookup import norm
-    t = norm(text)
-    for h in repo.find(Holding, status=ACTIVE):
-        if t and t in (norm(h.symbol), norm(h.name)):
-            return h
-    return None
+    sym, _, plat = text.partition("@")
+    t, p = norm(sym), norm(plat)
+    return [h for h in repo.find(Holding, status=ACTIVE)
+            if t and t in (norm(h.symbol), norm(h.name)) and (not p or norm(h.platform) == p or norm(h.platform).startswith(p))]
+
+
+def find_holding(repo, text: str) -> Optional[Holding]:
+    """The one holding that matches, or None (nothing matches, or several do: use pick_holding to tell them apart)."""
+    m = holdings_matching(repo, text)
+    return m[0] if len(m) == 1 else None
+
+
+def pick_holding(repo, text: str, account=None) -> tuple[Optional[Holding], list[Holding]]:
+    """(holding, candidates). With several matches the paying account's platform decides (Binance USD -> the Binance holding);
+    (None, candidates) means ask."""
+    from ..core.lookup import norm
+    m = holdings_matching(repo, text)
+    if len(m) <= 1:
+        return (m[0] if m else None), m
+    if account is not None:
+        an = norm(account.name)
+        hit = [h for h in m if h.platform and an.startswith(norm(h.platform))]
+        if len(hit) == 1:
+            return hit[0], m
+    return None, m
+
+
+def holding_label(repo, h: Holding) -> str:
+    """The name, with the platform added when the same symbol is held on more than one platform."""
+    from ..core.lookup import norm
+    same = [x for x in repo.find(Holding, status=ACTIVE) if norm(x.symbol) == norm(h.symbol)]
+    return f"{h.name} ({h.platform})" if len(same) > 1 and h.platform else (f"{h.name} (no platform)" if len(same) > 1 else h.name)
 
 
 def record_buy(repo, now, holding: Holding, *, value: Decimal, mode: str, price: Optional[Decimal] = None,

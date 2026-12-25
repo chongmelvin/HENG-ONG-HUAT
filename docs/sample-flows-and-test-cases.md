@@ -2145,3 +2145,23 @@ Automated in `test_vouchers_topup.py`.
 
 Automated in `test_card_bill.py` (CCB) and `test_multicurrency.py` (CUR).
 
+### 27.5 The same symbol on several platforms (added later)
+
+A holding is a **symbol on a platform**. `BTC` on Coinbase and `BTC` on Binance are separate holdings with their own units and cost; the same symbol on the same platform is refused. `/buy` chooses by the paying account's platform, by `SYMBOL@Platform`, or by asking.
+
+| ID | Type | Pri | Scenario | Input | Expected |
+| --- | --- | --- | --- | --- | --- |
+| TC-MPL-01 | H | P0 | Two platforms, same symbol | `Bitcoin, bitcoin, crypto, 0.1, 5000, Coinbase` then `…, 0.05, 2800, Binance` | both saved as separate holdings |
+| TC-MPL-02 | U | P0 | Same symbol, same platform | a third line on Binance | "bitcoin on Binance already exists. To add units use /buy …"; other lines still saved |
+| TC-MPL-03 | H | P1 | Added without, then with a platform | `QQQ` (no platform) then `QQQ … Tiger` | both allowed; a second blank one is refused |
+| TC-MPL-04 | H | P0 | Account chooses the holding | `/buy bitcoin, 1000, amount, , Binance` | the Binance holding grows; Coinbase unchanged; reply names the platform |
+| TC-MPL-05 | H | P0 | `@` form | `/buy bitcoin@Coinbase, 1000, amount, , DBS Bank` | the Coinbase holding grows |
+| TC-MPL-06 | H | P0 | Nothing says which | `/buy bitcoin, 1000, amount, , DBS Bank` | buttons [Bitcoin (Coinbase)] [Bitcoin (Binance)] [Cancel]; nothing recorded until you choose |
+| TC-MPL-07 | U | P1 | Plan with an ambiguous symbol | `/invest plan bitcoin, 100, 5` | "held on Coinbase and Binance. Name one, for example bitcoin@Coinbase"; `bitcoin@Binance` works |
+| TC-MPL-08 | H | P1 | Display | `/invest` | each holding labelled with its platform; "bitcoin total … across Coinbase, Binance"; concentration counts all platforms |
+| TC-MPL-09 | H | P1 | Pricing | refresh | one price fetch per symbol |
+| TC-MPL-10 | H | P1 | Give an old holding a platform | `/invest platform QQQ, Tiger` | set; error if there isn't exactly one without a platform |
+| TC-MPL-11 | H | P1 | Reports | monthly report | one chart slice per symbol; table rows per platform; PDF renders |
+
+Automated in `test_multi_platform.py`.
+

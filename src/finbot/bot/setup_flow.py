@@ -473,17 +473,18 @@ class SetupFlow:
             return self._lines(st, text, "broker_cash", apply, "Add more lines, or tap Back to menu.")
         if st.step == 2:
             def apply(f):
-                if investments.find_holding(self.repo, f["symbol"]):
-                    raise SetupError(f"{f['symbol']} already exists.")
                 h = investments.add_holding(self.repo, self.now(), name=f["name"], symbol=f["symbol"], type=HoldingType(f["type"]), units=f["units"], cost_basis=f["cost"],
                                             platform=f["platform"] or "", currency=norm_currency(f["currency"]))
                 return f"{h.name} ({h.symbol}): {f['units']} units, cost {fmt_money(h.cost_basis, h.currency)}"
             return self._lines(st, text, "holding", apply, "Add more lines, or tap Back to menu.")
 
         def apply(f):
-            h = investments.find_holding(self.repo, f["symbol"])
-            if not h:
+            cands = investments.holdings_matching(self.repo, f["symbol"])
+            if not cands:
                 raise SetupError(f"I don't have {f['symbol']}. Add it under Holdings first.")
+            if len(cands) > 1:
+                raise SetupError(f"{f['symbol']} is held on " + " and ".join(c.platform or "no platform" for c in cands) + f". Name one, for example {cands[0].symbol}@{cands[0].platform or 'Platform'}.")
+            h = cands[0]
             acct = find_account(self.repo, f["paid_from"]) if f["paid_from"] else None
             if f["paid_from"] and not acct:
                 raise SetupError(f"I don't know the account {f['paid_from']}.")
